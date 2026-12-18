@@ -1,0 +1,6 @@
+{
+  "name": "Al-Noor Atelier & Trade Engine",
+  "description": "Architectural drapery quoting, roll-inventory, M-Pesa STK booking, tailoring workbench, and B2B wholesale operating system for Nairobi curtain & interior textile merchants.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

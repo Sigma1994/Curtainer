@@ -1,0 +1,749 @@
+# MASTER SYSTEM SPECIFICATION, ARCHITECTURE & TEST-DRIVEN BUILD PROMPT
+**Project Name:** *Al-Noor Atelier & Trade Engine* (Production Multi-Tenant Platform for Nairobi Curtain & Interior Textile Merchants)  
+**Target Environment:** Google AI Studio Build (Full-Stack TypeScript / Next.js App Router + PostgreSQL/Unified DB Adapter + Automated Verification Suite)  
+**Role:** Act as an elite Principal Full-Stack Architect, Senior Product Engineer, QA Automation Lead, and Top-2% Architectural Luxury UI/UX Designer.
+
+---
+
+## 0. SYSTEM MISSION, NAIROBI DOMAIN CONTEXT & STAKEHOLDER VALUE MATRIX
+
+Build a complete, production-ready, mobile-first full-stack web application engineered specifically for high-volume Somali-owned curtain and interior textile businesses operating out of Nairobi’s commercial hubs (**Eastleigh / BBS Mall / 1st Avenue**, **South C**) while serving high-margin residential, Airbnb, corporate, and diaspora buyers across **Kilimani, Kileleshwa, Westlands, Runda, and Karen**, as well as regional B2B wholesale buyers in **Mombasa, Kisumu, Eldoret, Nakuru, Kampala, and Mogadishu**.
+
+This is **NOT** a generic Shopify template or static brochure site. Somali merchants in Nairobi reject static websites because TikTok and WhatsApp already generate inquiries—what they need is a **Digital Sales, Quoting, Roll-Inventory, Tailoring Execution, and B2B Wholesale Operating System** that converts traffic faster, stops staff revenue leakage, automates complex curtain mathematics, and establishes luxury trust for uptown and diaspora buyers.
+
+### Multi-Stakeholder Value Architecture
+Every screen and API endpoint must demonstrably serve one of five real-world actors:
+1. **The Business Owner (often traveling to Istanbul, Dubai, or Guangzhou):** Gains real-time M-Pesa deposit visibility, closed-loop KES revenue attribution (`TikTok` vs `Google Search` vs `Instagram`), strict staff lead accountability (15-minute SLA tracking), live meter-level roll inventory, *fundi* output auditing, and an automated **WhatsApp-to-Web catalog publisher** requiring zero laptop administration.
+2. **Shop Salesmen:** Stop wasting 30 minutes per DM doing manual window math for tire-kickers; receive pre-qualified WhatsApp leads (`#QT-XXXX`) complete with window counts, fabric SKUs, and indicative budgets, or home visits pre-paid with a refundable KES 1,000 M-Pesa commitment fee.
+3. **Retail, Airbnb & Diaspora Buyers (UK, US, UAE, Nairobi Uptown):** Receive transparent indicative price ranges in 45 seconds, inspect authentic **8-second Phone Torch Blackout Test video loops** and Daylight/Night previews, book receipted home sample visits via M-Pesa STK Push, and track curtain fabrication via a live private URL showing actual photos from the tailoring table.
+4. **Tailors (*Fundis*):** Receive clear, bilingual (**English / Kiswahili**) mobile and printable QR Job Cut-Sheets showing exact roll ID, dye lot, cut length, finished drop height, and pleat style—eliminating costly cutting mistakes and client swaps.
+5. **Regional B2B Wholesalers:** Access an OTP-gated Trade Roll Matrix showing live container arrivals, exact roll counts by dye lot, tiered roll pricing (`1–4`, `5–14`, `15+` rolls), a Bulk RFQ negotiation cart, 14-day approved credit ledger tracking, and verified cargo bus waybill photos (*Tahmeed, Mash, Easy Coach, Guardian, Kampala Coaches*).
+
+---
+
+## 1. THE 8 REAL-WORLD BLIND SPOTS & MANDATORY ENGINEERED SOLUTIONS
+
+You must engineer explicit technical solutions for every one of these eight operational failure points:
+
+1. **Blind Spot 1 — The "Dead Catalog" Trap (Zero Laptop Maintenance):**
+   * *Failure Mode:* Merchants receive new fabric containers every 4–6 weeks and refuse to log into complex CMS forms to crop photos or write descriptions, leaving the website outdated within 30 days.
+   * *Engineered Solution:* Build a **WhatsApp-to-Web Zero-UI Publishing Pipeline & Interactive Admin Bot Simulator**. Snapping photos/videos and sending a one-line text or messy voice note (*English, Swahili, Sheng, or Somali-English*) parses into structured SKU/price/roll fields via a bounded AI parser with deterministic regex fallback, automatically saving clean media and publishing—or returning a 1-tap WhatsApp confirmation card if extraction confidence is `< 0.85`.
+2. **Blind Spot 2 — Staff Lead Theft & Side-Deals:**
+   * *Failure Mode:* Salesmen take website or TikTok prospects onto personal WhatsApp SIMs, mark up quotes secretly, or route orders to a rival stall across the street.
+   * *Engineered Solution:* **Centralized Pre-WhatsApp Lead Ledger & 15-Minute SLA Engine.** The estimator MUST persist a sequential Lead ID (`#QT-XXXX`) in the database *before* generating the `wa.me` link. High-ticket leads (`>= KES 80,000` or `>= 6 windows`) route directly to the Owner + Senior Salesman; standard leads round-robin across active staff. Unclaimed leads older than 15 minutes during business hours (08:00–20:00 EAT) auto-reassign and alert the Owner, capped by an automated **8:00 PM EAT Daily Owner Pulse Digest**.
+3. **Blind Spot 3 — Complex Curtain Math (Standard Calculators Break):**
+   * *Failure Mode:* Flat per-window pricing fails because Turkish fabrics are wide-width (`280cm–300cm` laid horizontally along window width) while specialty fabrics are narrow-width (`140cm` requiring vertical drops), and double-height villa ceilings (`> 275cm`) switch orientation rules entirely.
+   * *Engineered Solution:* **Pure Deterministic Parametric Curtain Math Engine** (`lib/curtain-math.ts`) accounting for roll width orientation (`280cm/300cm` vs `140cm`), pleat fullness (`1.5x`, `2.0x`, `2.5x`, `3.0x`), 0.5m rounding, sheer layers, blackout lining, hardware tracks/motorization, tailoring, and **automatic Custom Architectural Escalation** when `height_cm > 320` or `total_windows >= 10`.
+4. **Blind Spot 4 — "Home Visit Abuse" vs. High-Ticket Hesitation:**
+   * *Failure Mode:* Uptown buyers refuse to spend KES 100,000 without touching real fabric swatches at home, while "Free Home Visits" invite curious neighbors who waste technician time and fuel.
+   * *Engineered Solution:* **M-Pesa Daraja STK Push Commitment Booking (`KES 1,000`, 100% credited to final order).** Integrated directly into the booking drawer with a 30-second live countdown, automated Daraja **STK Query polling**, and a seamless **Manual Paybill/Till C2B Fallback Card** if the phone's SIM toolkit lags.
+5. **Blind Spot 5 — Screen-vs-Reality & Diaspora Trust Deficit:**
+   * *Failure Mode:* Remote diaspora buyers and Kilimani landlords fear screen-filtered color fakes or paying deposits and getting ghosted.
+   * *Engineered Solution:* Every fabric card includes an interactive **Daylight vs. Night Blackout Toggle** paired with an **8-second Phone Torch Blackout Test video loop**, neighborhood-pinned proof galleries (*Kilimani, Kileleshwa, Runda, Karen, Westlands, South C*), and an unguessable **Client Milestone Portal (`/track/[token]`)** displaying timestamped photos of *their* actual curtains on the *fundi* tailoring table prior to balance payment.
+6. **Blind Spot 6 — Tailor (*Fundi*) Mix-Ups & Simultaneous Double-Selling:**
+   * *Failure Mode:* Two salesmen sell the final 12 meters of a trending velvet roll on the same afternoon, or *fundis* cut mismatched dye lots and wrong drop heights.
+   * *Engineered Solution:* **Atomic PostgreSQL Roll Reservation (`SELECT ... FOR UPDATE`)**, dye-lot consistency tracking, automatic low-stock threshold alerts (`< 6.0m`), and **bilingual EN/SW QR Job Cut-Sheets (`/fundi/[ticketId]`)** showing visual pleat diagrams and exact centimeter cut rules.
+7. **Blind Spot 7 — B2B Wholesale Negotiation & Upcountry Cargo Disputes:**
+   * *Failure Mode:* Regional traders don't check out with rigid retail carts—they negotiate multi-roll bundles, use trusted 14-day credit, and demand proof their bales boarded the bus.
+   * *Engineered Solution:* **OTP-Gated Trade Mode (`/wholesale`)** with live roll counts per dye lot, 3-tier wholesale pricing, Bulk RFQ Cart with Owner price-override desk, 14-day credit limit gauge, and a **Cargo Waybill Dispatch Stamp** (bus company, number plate, driver phone, receipt photo auto-pushed via WhatsApp + SMS fallback).
+8. **Blind Spot 8 — Eastleigh Mall 3G Latency & Marketing ROI Blindness:**
+   * *Failure Mode:* Heavy image carousels stall on slow Kenyan mobile connections, and merchants cannot tell whether TikTok or Google brings real shilling profits.
+   * *Engineered Solution:* Strict mobile performance engineering (**LCP < 1.8s on Slow 3G, `< 130KB` initial client JS, `< 900KB` muted MP4 loops, zero CLS**) paired with **Closed-Loop UTM Revenue Attribution (`?src=tiktok|google|ig|direct`)** linking clicks directly to confirmed M-Pesa deposits.
+
+---
+
+## 2. TOP-2% ARCHITECTURAL LUXURY FRONTEND DESIGN SYSTEM (200% ENHANCED)
+
+Do **not** build a generic SaaS dashboard or standard dark-text-on-white e-commerce template. Craft a signature editorial aesthetic—**"Quiet Architectural Luxury meets Instant Kenyan Thumb-Speed"**—reminiscent of *Architectural Digest*, *Studio McGee*, and *Restoration Hardware*, engineered with the tactile speed of a top-tier mobile fintech app.
+
+### 2.1 Complete CSS Design Token Specification (`src/app/globals.css`)
+Implement these exact semantic tokens and apply them universally across Tailwind CSS v4/v3 theme variables:
+
+```css
+:root {
+  /* Warm Architectural Surfaces (Never stark #FFFFFF) */
+  --bg-alabaster: #FAF8F5;          /* Primary canvas: renders textile colors naturally */
+  --bg-linen: #F2EFE9;              /* Elevated cards, estimator container, lookbook surfaces */
+  --bg-stone-elevated: #EAE4DA;     /* Active pill backgrounds, input wells, hover fills */
+  --bg-espresso-dark: #161412;      /* Owner Command Center, Night Blackout overlay, Footer */
+  --bg-espresso-card: #211E1B;      /* Elevated dark surfaces inside /admin */
+
+  /* Hairline Architectural Borders */
+  --border-hairline: #E2DBD0;
+  --border-strong: #C9BFAF;
+  --border-brass-subtle: rgba(184, 146, 90, 0.38);
+  --border-dark-subtle: rgba(250, 248, 245, 0.12);
+
+  /* Ink & Typographic Contrast */
+  --ink-primary: #1C1917;           /* Deep Espresso Charcoal (AAA contrast on alabaster) */
+  --ink-secondary: #57514B;         /* Warm Taupe Slate for estate tags & metadata */
+  --ink-muted: #8A8178;             /* Hints, timestamps, subtle labels */
+  --ink-on-dark: #F7F4EF;           /* Crisp warm alabaster on dark panels */
+  --ink-on-dark-muted: #ABA296;
+
+  /* Brand & Semantic Conversion Accents */
+  --accent-brass: #B8925A;          /* Brushed Champagne Brass: rods, hotspots, luxury badges */
+  --accent-brass-hover: #9E7A45;
+  --accent-brass-soft: rgba(184, 146, 90, 0.12);
+
+  --cta-emerald: #14593E;           /* Deep Botanical Emerald: M-Pesa STK & WhatsApp CTAs */
+  --cta-emerald-hover: #0E422E;
+  --cta-emerald-soft: rgba(20, 89, 62, 0.10);
+
+  /* Telemetry & Risk States */
+  --status-amber: #C27803;          /* Low roll stock (< 6.0m), SLA warning (10-15m) */
+  --status-amber-bg: #FEF3C7;
+  --status-crimson: #9B2C2C;        /* SLA breach (> 15m), depleted roll, insufficient credit */
+  --status-crimson-bg: #FEE2E2;
+
+  /* Glassmorphism & Elevation */
+  --glass-alabaster: rgba(250, 248, 245, 0.88);
+  --shadow-ambient: 0 14px 36px -14px rgba(28, 25, 23, 0.09);
+  --shadow-drawer: 0 -12px 40px -10px rgba(28, 25, 23, 0.14);
+}
+```
+
+### 2.2 Typography, Tabular Numerics & Fluid Scale
+* **Editorial Serif (`--font-serif`):** `Cormorant Garamond` (weights `500`, `600`, italic `500`) loaded via `next/font/google` with `display: swap`. Used strictly for Hero display titles, section headers, fabric names, and personalized client milestone headers.
+  * Fluid hero size: `clamp(2.25rem, 4.8vw, 4.25rem)`, `line-height: 1.05`, `letter-spacing: -0.025em`.
+* **UI & Financial Sans (`--font-sans`):** `Plus Jakarta Sans` (weights `400`, `500`, `600`, `700`). Mandatory utility class `.tabular-nums` (`font-variant-numeric: tabular-nums`) on **every** KES price, meter quantity, centimeter measurement, roll count, and SLA countdown timer so dynamic sliders never cause horizontal text jitter.
+* **Monospace Identifier Font (`--font-mono`):** `JetBrains Mono` (`0.75rem–0.85rem`) for SKUs (`TRK-104`), Lead IDs (`#QT-4092`), Order Codes (`#ORD-8821`), Dye Lots (`LOT-26A`), and M-Pesa Receipts (`UA84K9L2MP`).
+
+### 2.3 Motion Choreography, Accessibility & Bandwidth Engineering
+* **Motion Curves:** Use cubic-bezier `[0.22, 1, 0.36, 1]` (`260ms–380ms`) for drawers, modals, and Daylight/Night cross-fades. Only animate GPU-composited properties (`transform`, `opacity`, `clip-path`). Honor `@media (prefers-reduced-motion: reduce)`.
+* **Odometer Price Animation:** When window sizes or fullness change inside the estimator, smoothly interpolate the numeric KES estimate over `220ms` rather than snapping abruptly.
+* **Thumb-Zone Mobile Ergonomics (`375px` viewport):** All primary mobile actions (Filter Drawer, Room Estimator Submit, STK Confirm, Fundi "Done" Button) sit within the bottom `25%` of the viewport (`min-height: 48px` tap targets, `env(safe-area-inset-bottom)` padding).
+* **Eastleigh 3G Resilience:** Provide shimmering `#EAE4DA` structural skeletons with fixed aspect ratios (`aspect-[4/5]`) so Cumulative Layout Shift (`CLS`) remains `0.00`. Never autoplay unmuted heavy media; load video loops lazily when toggled or scrolled near viewport.
+
+---
+
+## 3. EXHAUSTIVE PAGE-BY-PAGE & COMPONENT-BY-COMPONENT FRONTEND SPECS
+
+Every single view, modal, drawer, and interactive widget below must be completely built, populated with rich Nairobi data, and interactively wired to the backend/repository layer.
+
+### 3.1 Global Chrome & Role Navigation Shell
+* **Sticky Architectural Header (`64px` mobile / `72px` desktop):**
+  * Left: Minimalist vertical drape geometric SVG logo + Wordmark **AL-NOOR ATELIER** with subtitle `EASTLEIGH • KILIMANI • MOMBASA`.
+  * Center (Desktop): `Collection`, `Estimator`, `Nairobi Homes`, `Track Order`.
+  * Right:
+    * **Trade Mode Switcher Pill (`Retail` | `Trade B2B`):** Tactile segmented pill. Clicking `Trade B2B` opens the **SMS OTP Authentication Modal** (with an instant "1-Click Demo Kampala Dealer Login" helper chip for frictionless testing) and switches directly into `/wholesale`.
+    * **Workspace Switcher Dropdown (`View As:`):** Clean pill permitting quick switching between `Customer Storefront`, `Client Order Tracker`, `Owner Cockpit (/admin)`, `Salesman SLA Desk (/staff)`, and `Fundi QR Workbench (/fundi/TKT-101)` so every stakeholder journey can be audited immediately.
+* **UTM Source Capture:** On initial page load, capture `?src=tiktok|google|ig|whatsapp` into `sessionStorage` and persist it silently on every Lead and STK Visit Booking.
+
+### 3.2 Route `/`: Storefront, Interactive Discovery, Estimator & Nairobi Lookbook
+
+#### A. Split-Screen Editorial Hero & Interactive Day/Night Curtain Slider
+* **Left Column:**
+  * Micro-eyebrow badge (`border-brass-subtle`): `TURKISH MILL DIRECT • LASER MEASURED • 48HR TAILORING`.
+  * Headline: *"Architectural Drapery, Tailored for Nairobi Living."*
+  * Subcopy: Concise reassurance highlighting genuine 280cm Turkish rolls, free home measurement credit, and M-Pesa deposit protection.
+  * Dual CTAs: **`Calculate Your Curtains (45s)`** (`--cta-emerald`, smooth-scrolls to `#estimator`) and **`See Nairobi Homes`** (ghost button with brass arrow).
+  * Trust Strip: Compact verified metrics (`420+ Kilimani & Runda Homes`, `100% Genuine Torch-Tested Blackout`, `Official M-Pesa Receipting`).
+* **Right Column — Draggable Day/Night Curtain Reveal Widget:**
+  * Render a sleek architectural window frame using high-contrast layered SVG/CSS/imagery: Left layer shows bright sunlit Kilimani apartment windows filtered through translucent Turkish voile sheer; Right layer shows rich tailored warm-charcoal velvet blackout curtains creating cozy evening ambiance.
+  * Interactive vertical **Brushed Brass Handle** draggable via pointer/touch (`onPointerDown` / `onPointerMove`, `aria-label="Drag to compare daylight sheer vs blackout night drape"`) smoothly updating `clip-path: inset(0 0 0 X%)`. Includes subtle quick-tap presets (`Daylight Sheer` / `Evening Blackout`).
+
+#### B. Quick Kenyan Apartment Package Strip
+Immediately beneath the hero, a horizontal snap-scroll shelf of 5 tactile package cards:
+1. **`Studio / 1-Bedroom`** — *2 Windows • Est. KES 18,000–26,000*
+2. **`2-Bedroom Airbnb Pack`** — *4 Windows • Est. KES 34,000–48,000 (Most Popular)*
+3. **`3-Bedroom Residence`** — *6 Windows • Est. KES 52,000–75,000*
+4. **`Karen / Runda Villa (>3.2m)`** — *Double-Height Drops • Custom Survey*
+5. **`Executive Office Blinds`** — *Zebra / Motorized • From KES 4,500/win*
+* **Interaction:** Tapping any card pre-loads realistic Nairobi window dimensions into the Estimator (`#estimator`), updates the active fabric defaults, highlights the selected package with a `--accent-brass` ring, and smoothly scrolls to the Estimator!
+
+#### C. Shoppable Fabric Collection Grid (`#collection`)
+* **Filter & Search Ribbon:** Category pills (`All Fabrics`, `Heavy Velvet`, `100% Blackout`, `Turkish Sheer`, `140cm Designer Linen`, `Blinds`), Origin/Width toggle (`280cm Wide` / `140cm Drops`), and instant search by SKU or Estate (`e.g., TRK-104` or `Runda`).
+* **Top-2% Fabric Card Specs (`4:5` aspect ratio):**
+  * **Visual Frame:** High-resolution draped texture (rendered via crisp high-res textured SVG/canvas fallback or curated architectural interior imagery if offline, guaranteeing zero broken `<img>` icons).
+  * **Top-Left Metadata Pill:** Monospace SKU + Roll Width (`TRK-104 • 280CM TURKEY`).
+  * **Top-Right Interactive `Sun / Moon Torch Test` Toggle:** Clicking **`Moon (Torch Test)`** cross-fades smoothly into a simulated **8-second Phone Torch Blackout Test visual/loop**: a glowing warm flashlight beam moves behind the textile swatch with a live light-bleed meter (`0% Light Pass — True 100% Blackout` vs `65% Soft Daylight Filter` for sheers).
+  * **Live Roll Inventory Dot:** Green pulse `In Stock (48.5m ready)` or Amber pulse `Low Stock (5.0m left — 1 room max)` or Crimson `Out of Stock — Notify Container`.
+  * **Card Footer:** Serif Fabric Name, `KES 1,850 / m` in bold `tabular-nums`, Estate Proof Chips (`Installed in Kilimani`), and two buttons: **`Select for Quote`** (loads fabric directly into active Estimator window and pulses feedback badge) and **`Inspect Spec`** (opens deep modal with dye-lot table, care guide, and fullness preview).
+* **Empty & Filter Reset State:** Clean linen illustration card with `"No fabrics match that filter"` and a 1-tap `Reset Filters` pill.
+
+#### D. Flagship Interactive Room Builder & Architectural Estimator (`#estimator`)
+This is the conversion engine. Organize into a crisp 2-column desktop layout (Left `60%`: Step-by-Step Spatial Builder; Right `40%`: Sticky Architectural Cost Summary & Conversion Card) and a single-column mobile flow with a **Sticky Glassmorphic Bottom Price Dock**:
+
+1. **Step 1 — Dynamic Multi-Window Room Builder:**
+   * Displays tabs/cards for every added window (`Window 1: Living Room Sliding Door`, `+ Add Window`). Allow duplicating or deleting windows (`max 20`).
+   * Per-window controls:
+     * Editable Room Label + Quick Preset Selector (`Bedroom 180×240cm`, `Balcony Sliding 300×260cm`, `Dining Window 220×240cm`, `Villa Double-Height 350×440cm`).
+     * Tactile **Width (cm)** (`100–600cm`, step `10cm`) and **Height (cm)** (`120–550cm`, step `10cm`) sliders + `-`/`+` precision steppers.
+     * Fabric selector dropdown/drawer showing selected swatch thumbnail + roll width (`280cm` vs `140cm`) so users immediately see whether horizontal continuous or vertical panel math is active!
+   * **Architectural Escalation Trigger Banner:** The instant any window has `heightCm > 320` OR `windows.length >= 10`, slide open a warm champagne-brass alert card: *"Double-Height / Multi-Unit Architectural Scope Detected — Estimate switches to Custom Engineering Mode (includes scaffolding & heavy-duty rail specs). Book a site laser survey for locked pricing."*
+
+2. **Step 2 — Visual Pleat Fullness Comparator (Live Animated SVG):**
+   * Four clickable cards side-by-side (`2x2` mobile, `4x1` desktop) each displaying an **inline live top-down SVG curtain wave diagram** illustrating exact pleat density and shadow depth:
+     * `1.5x` **Tailored Minimal** (Shallow waves, budget-efficient)
+     * `2.0x` **Classic Nairobi Standard** (Clean uniform folds)
+     * `2.5x` **Hotel Luxury Wave** (`MOST POPULAR` brass pill — deep lush pleats)
+     * `3.0x` **Royal Villa Opulence** (Dense sculptural folds)
+   * Changing fullness updates the SVG wave curves smoothly and immediately recalculates meters & shillings.
+
+3. **Step 3 — Layer Stacker, Pleat Finish & Hardware Architecture:**
+   * Interactive toggle cards with mini cross-section SVG icons:
+     * `Include Turkish Sheer Layer` (`+KES 750/m`)
+     * `Include Separate Blackout Lining` (`+KES 650/m`)
+   * Pleat Top Style Selector (`Brass Eyelets`, `Architectural Ripple S-Fold`, `Tailored French Pinch Pleat`).
+   * Track / Rod Hardware Selector (`Brushed Double Rod`, `Concealed Ceiling Track`, `Smart Wi-Fi Motorized Rail`).
+
+4. **Step 4 — Live Itemized Cost Breakdown & Conversion Dock:**
+   * Animated numeric readout: e.g., **`KES 36,500 – 42,000`** with linear fabric breakdown (`18.5 meters total across 2 windows`).
+   * Collapsible **"View Exact Shilling Breakdown"** accordion displaying itemized estimates:
+     * Main Fabric (`X.Xm @ KES Y/m — 280cm wide-width rule` or `140cm drop rule`)
+     * Sheer Layer, Blackout Lining, Hardware Track/Rod, Tailoring Labor, & Free Nairobi Installation Credit.
+   * **Lead Capture & Dual Conversion Actions:**
+     * Compact inline inputs (Customer Name, Safaricom/WhatsApp Phone `07XX...`, Estate/Neighborhood) validated in real time (`254...` normalization).
+     * **Primary CTA (`--cta-emerald`):** **`Book Measurement & Swatch Visit (KES 1,000)`** — Saves Lead `#QT-XXXX` in DB + opens the M-Pesa STK Push Booking Drawer.
+     * **Secondary CTA (Outlined Emerald):** **`Send Estimate to WhatsApp`** — Saves Lead `#QT-XXXX` in DB FIRST (preventing staff leakage!), runs routing/SLA assignment, displays toast *"Quote #QT-4092 saved & assigned!"*, and opens pre-filled `https://wa.me/...` summary (or interactive preview card).
+
+#### E. "Steal This Nairobi Look" Masonry Installation Gallery (`#nairobi-homes`)
+* Neighborhood Filter Chips: `All Nairobi`, `Kilimani`, `Kileleshwa`, `Runda`, `Karen`, `Westlands`, `South C`.
+* Responsive asymmetric masonry cards featuring architectural room renders/photos tagged with estate name + window count (*"3BR Penthouse — Kileleshwa • Installed in 48hrs"*).
+* **Interactive Brass Hotspot Pins:** Each photo displays 2–3 pulsing circular brass pins positioned directly over the drapes, sheers, and tracks. Clicking/hovering a pin opens a floating frosted card (`TRK-104 Velvet • KES 1,850/m`). Clicking **`Calculate This Exact Look`** loads that exact fabric + sheer + pleat finish + fullness directly into the Estimator and scrolls smoothly to `#estimator`.
+
+---
+
+### 3.3 M-Pesa STK Push Booking Drawer & Zero-Dead-End Payment Stepper
+Accessible from the Estimator or the `/track/[token]` balance portal:
+* **Form Panel:** Shows Estate/Location selector, Date picker (next 7 days excluding unavailable blocks), Time window (`09:00–12:00`, `12:00–15:00`, `15:00–18:00`), Phone (`07XX` / `01XX`), and clear trust callout: *"KES 1,000 is 100% deducted from your curtain bill. Technician brings 6 physical Turkish sample books & laser measure."*
+* **4-State Interactive STK Stepper:**
+  1. `IDLE / SUBMITTING`: Validating phone & initiating `POST /api/mpesa/stk-push`.
+  2. `STK_SENT (Live Countdown)`: Displays animated phone illustration + **30-second countdown ring** (`"Check your phone — enter M-Pesa PIN on the Safaricom popup"`). Polls `GET /api/mpesa/status/[checkoutRequestId]` every `2.5s`; automatically invokes `POST /api/mpesa/query` at `T+30s`.
+  3. `SANDBOX / TEST SIMULATOR CONTROLS` (visible clearly when `DARAJA_ENV !== 'production'`): Provides 4 crisp QA test buttons right inside the modal so anyone can test real edge paths live: `[Simulate PIN Success]`, `[Simulate User Cancelled]`, `[Simulate Network Timeout -> Show Paybill Fallback]`, `[Simulate Duplicate Webhook Replay]`.
+  4. `C2B PAYBILL FALLBACK CARD`: Triggered automatically on timeout or via *"Didn't receive the M-Pesa popup?"* link. Displays **Paybill `522533`**, **Account `QT4092`**, **Amount `KES 1,000`** with 1-tap copy buttons and a `"Verify Paybill Payment"` listener.
+  5. `CONFIRMED`: Celebratory emerald check badge, official M-Pesa Receipt (`UA84K9L2MP`), generated Order Code (`#ORD-8821`), assigned technician name, and clickable button to open **`/track/[tracking_token]`**.
+
+---
+
+### 3.4 Route `/track/[tracking_token]`: Client & Diaspora Live Milestone Portal
+Designed for zero-anxiety remote visibility:
+* **Personalized Header:** *"Order #ORD-8821 • Amina Hassan — Kilimani Residence"* with verified M-Pesa Deposit Badge (`KES 25,000 Paid`).
+* **Interactive 5-Stage Production Timeline:**
+  1. `Visit Booked & Measured` — Expandable drawer showing laser-verified dimensions per window.
+  2. `Fabric Cut from Roll` — Shows exact Roll ID (`TRK-104-R02`) and Dye Lot (`LOT-26A`) confirming zero shade mismatch.
+  3. `At Tailoring (Fundi Workbench)` — Displays real timestamped photo thumbnails uploaded from the tailoring table showing finished pleats and stitching quality!
+  4. `Quality Check Ready` — QC inspector sign-off + scheduled installation/delivery slot.
+  5. `Installed / Dispatched` — If B2B/upcountry, renders full **Cargo Waybill Card** (Bus company, Plate `KDM 482Q`, Driver `0722...` click-to-call, expandable waybill receipt image).
+* **Financial Settlement Card:** Clear tabular breakdown (`Agreed Total`, `Visit Fee Credited -1,000`, `Deposit Paid`, `Remaining Balance Due`), inline **`Pay Balance via M-Pesa STK Push`** button, and **`Download / Print Official Proforma Receipt`** (triggers clean `@media print` styled architectural invoice view).
+
+---
+
+### 3.5 Route `/wholesale`: OTP-Gated B2B Trade Matrix & Cargo RFQ Portal
+* **Authentication Gate:** Clean mobile-number 4-digit SMS OTP prompt (`+254` / `+256` support) with a 1-click **"Demo Verified Dealer (Horizon Interiors — Kampala)"** test login pill.
+* **Dealer Cockpit Header:** Shows Dealer Company, Town, **14-Day Credit Limit Progress Bar** (`KES 120,000 Used / KES 300,000 Approved — KES 180,000 Available`), and **"Container Arrival Alerts"** (`NEW: Istanbul Container #44 Unloaded`).
+* **High-Density Roll Matrix Table (Desktop) / Compact Trade Cards (Mobile):**
+  * Shows `SKU`, `Origin & Width`, `Available Rolls & Exact Dye-Lot Meters` (e.g., `18 Rolls • Lot 26A (540m)`), `Tier 1 (1–4 Rolls)`, `Tier 2 (5–14 Rolls)`, `Tier 3 (15+ Rolls)`, and `+ Roll Quantity Stepper`.
+* **Sticky Bulk RFQ & Cargo Dispatch Builder:**
+  * Dynamically computes best tier discount as rolls are added!
+  * Select Transport Carrier & Hub (`Tahmeed - Mombasa`, `Easy Coach - Kisumu`, `Guardian - Eldoret`, `Kampala Coaches - Uganda`, `Eastleigh Warehouse Pickup`).
+  * Select Payment Method (`M-Pesa / Bank RTGS Proforma` vs `Bill to 14-Day Credit Limit`—blocked gracefully if exceeding credit limit!).
+  * Submit generates an official B2B RFQ Order routed to the Owner for price confirmation/override and subsequent Waybill Dispatch stamping.
+
+---
+
+### 3.6 Route `/admin`: Executive Owner Command Center & Telemetry Cockpit
+Rendered with high-contrast dark espresso headers (`#161412`) and crisp alabaster data cards so an owner on mobile can run the business from anywhere in the world:
+* **Top KPI Telemetry Row:**
+  * `Today's Verified M-Pesa Cashflow` (`KES`)
+  * `Active Open Pipeline` (`KES`)
+  * `15-Min Lead SLA Breaches` (flashes crimson badge if `> 0`)
+  * `Low Roll Stock Alerts` (`< 6.0m` rolls count)
+* **Closed-Loop Marketing Attribution Panel (Actual Shilling Revenue):**
+  * Interactive bar & tabular breakdown comparing `TikTok`, `Google Search`, `Instagram`, and `Direct/Walk-in`: explicitly charting `Leads -> Visits Booked -> Paid Orders -> Verified Revenue (KES)`—proving which channel prints profit.
+* **Lead Ledger & Anti-Theft SLA Audit Desk:**
+  * Real-time table with live elapsed timers (`4m ago`, `18m SLA BREACHED!`).
+  * Shows `Lead Code`, `Channel`, `Intent Tag` (`VIP_HIGH_TICKET` / `B2B` / `Standard`), `Assigned Salesman`, `Est. Range`, and **`Reassign`** / **`Trigger 15m SLA Sweep`** action buttons.
+* **8:00 PM EAT Daily Owner Pulse Generator:** Live preview modal showing the exact automated evening WhatsApp summary (`Total Quotes`, `Value`, `Claimed vs Breached`, `M-Pesa Collected`, `Low Rolls`).
+* **Orders, B2B Price Override & Cargo Waybill Desk:**
+  * Click any B2B RFQ to adjust custom negotiated per-meter pricing and approve proforma.
+  * Click any order to advance milestone, attach **Cargo Waybill Info** (`Bus Line`, `Plate Number`, `Driver Phone`, `Waybill Image`), and fire simulated WhatsApp + SMS alerts.
+* **WhatsApp-to-Web Catalog Ingestion Simulator & Roll Inventory Console:**
+  * Interactive **WhatsApp Admin Bot Simulator**: Textarea + sample voice-transcript presets (`"Hii ni Turkish velvet olive TRK-209, retail elfu mbili, wholesale 1100, rolls thelathini, blackout 100%"`, `"Noisy partial voice note"`, `"Broken timeout test"`). Displays exact pipeline trace: `STT Transcript -> Bounded LLM JSON (4s timeout) -> Confidence Score -> Live Auto-Publish OR Interactive WhatsApp [Publish] [Edit Price] Fallback Card`.
+
+---
+
+### 3.7 Route `/fundi/[ticketId]` & `/staff`: Bilingual Floor Workbench
+* Instant **English / Kiswahili** toggle pill (`Switch to Kiswahili` / `Badili kwenda Kiingereza`).
+* Displays Order Code, Deadline Countdown, scannable SVG QR Code, exact Roll ID & Dye Lot to cut (`USIKATE ROLL NYINGINE — Tumia Roll TRK-104-R02 pekee`), visual pleat fold diagram, centimeter measurements (`Upana 300cm × Urefu 260cm`), exact linear meters allocated, and an oversized emerald button: **`Upload Pleat Photo & Mark Done / Pakia Picha & Kamilisha`**.
+
+---
+
+## 4. COMPLETE POSTGRESQL SCHEMA (`schema.sql`) & SEED DATA ADAPTER
+
+Write a complete, production-ready `src/lib/db/schema.sql` and a dual-mode `src/lib/db/repository.ts` (uses PostgreSQL `pg` / Supabase pool when `DATABASE_URL` is configured, and seamlessly falls back to a strictly typed, atomic, concurrency-safe in-memory/JSON store seeded with the full Nairobi dataset so the app works 100% out-of-the-box in AI Studio Build without external credentials).
+
+Implement this exact relational schema verbatim:
+
+```sql
+CREATE EXTENSION IF NOT EXISTS "pgcrypto";
+
+-- 1. SHOPS (Multi-tenant ready)
+CREATE TABLE shops (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  slug TEXT UNIQUE NOT NULL,
+  name TEXT NOT NULL,
+  whatsapp_official_number TEXT NOT NULL,
+  mpesa_shortcode TEXT NOT NULL,
+  visit_fee_kes INT NOT NULL DEFAULT 1000 CHECK (visit_fee_kes >= 0),
+  pricing_rules JSONB NOT NULL,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+-- 2. USERS (Staff & B2B Trade Dealers)
+CREATE TABLE users (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  shop_id UUID NOT NULL REFERENCES shops(id) ON DELETE CASCADE,
+  role TEXT NOT NULL CHECK (role IN ('owner', 'salesman', 'fundi', 'b2b_dealer')),
+  full_name TEXT NOT NULL,
+  company_or_town TEXT,
+  phone TEXT NOT NULL,
+  is_active BOOLEAN NOT NULL DEFAULT true,
+  credit_limit_kes INT NOT NULL DEFAULT 0 CHECK (credit_limit_kes >= 0),
+  credit_used_kes INT NOT NULL DEFAULT 0 CHECK (credit_used_kes >= 0),
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  UNIQUE (shop_id, phone)
+);
+
+-- 3. FABRICS CATALOG
+CREATE TABLE fabrics (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  shop_id UUID NOT NULL REFERENCES shops(id) ON DELETE CASCADE,
+  sku TEXT NOT NULL,
+  name TEXT NOT NULL,
+  category TEXT NOT NULL CHECK (category IN ('main_curtain', 'sheer', 'blackout_lining', 'blinds')),
+  origin TEXT NOT NULL DEFAULT 'Turkey',
+  roll_width_cm INT NOT NULL DEFAULT 280 CHECK (roll_width_cm IN (140, 280, 300)),
+  blackout_rating INT NOT NULL DEFAULT 85 CHECK (blackout_rating BETWEEN 0 AND 100),
+  retail_price_kes INT NOT NULL CHECK (retail_price_kes > 0),
+  wholesale_tiers JSONB NOT NULL,
+  media JSONB NOT NULL,
+  estate_tags TEXT[] NOT NULL DEFAULT '{}',
+  is_published BOOLEAN NOT NULL DEFAULT true,
+  is_new_arrival BOOLEAN NOT NULL DEFAULT false,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  UNIQUE (shop_id, sku)
+);
+
+-- 4. PHYSICAL FABRIC ROLLS (Row-locked inventory per dye lot)
+CREATE TABLE fabric_rolls (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  fabric_id UUID NOT NULL REFERENCES fabrics(id) ON DELETE CASCADE,
+  roll_code TEXT NOT NULL,
+  dye_lot TEXT NOT NULL,
+  initial_meters NUMERIC(7,2) NOT NULL CHECK (initial_meters > 0),
+  available_meters NUMERIC(7,2) NOT NULL CHECK (available_meters >= 0),
+  reserved_meters NUMERIC(7,2) NOT NULL DEFAULT 0 CHECK (reserved_meters >= 0),
+  status TEXT NOT NULL DEFAULT 'in_stock' CHECK (status IN ('in_stock', 'low', 'depleted')),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  CHECK (reserved_meters <= available_meters),
+  UNIQUE (fabric_id, roll_code)
+);
+
+-- 5. CENTRALIZED LEAD LEDGER (Anti-theft & SLA engine)
+CREATE TABLE leads (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  shop_id UUID NOT NULL REFERENCES shops(id) ON DELETE CASCADE,
+  lead_code TEXT NOT NULL,
+  source_channel TEXT NOT NULL DEFAULT 'direct' CHECK (source_channel IN ('tiktok', 'google', 'instagram', 'whatsapp', 'direct')),
+  customer_phone TEXT NOT NULL,
+  customer_name TEXT,
+  estate TEXT,
+  estimator_snapshot JSONB NOT NULL,
+  est_min_kes INT NOT NULL CHECK (est_min_kes >= 0),
+  est_max_kes INT NOT NULL CHECK (est_max_kes >= est_min_kes),
+  intent_score TEXT NOT NULL DEFAULT 'standard' CHECK (intent_score IN ('standard', 'high_ticket', 'b2b')),
+  intent_reason TEXT,
+  assigned_to UUID REFERENCES users(id),
+  status TEXT NOT NULL DEFAULT 'new' CHECK (status IN ('new', 'contacted', 'visit_booked', 'converted', 'lost')),
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  claimed_at TIMESTAMPTZ,
+  sla_escalated_at TIMESTAMPTZ,
+  UNIQUE (shop_id, lead_code)
+);
+
+-- 6. ORDERS & PRODUCTION PIPELINE
+CREATE TABLE orders (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  shop_id UUID NOT NULL REFERENCES shops(id) ON DELETE CASCADE,
+  order_code TEXT NOT NULL,
+  tracking_token TEXT UNIQUE NOT NULL,
+  order_type TEXT NOT NULL CHECK (order_type IN ('retail', 'wholesale')),
+  lead_id UUID REFERENCES leads(id),
+  dealer_user_id UUID REFERENCES users(id),
+  customer_name TEXT NOT NULL,
+  customer_phone TEXT NOT NULL,
+  estate_or_town TEXT NOT NULL,
+  total_agreed_kes INT NOT NULL CHECK (total_agreed_kes >= 0),
+  visit_fee_credited_kes INT NOT NULL DEFAULT 0 CHECK (visit_fee_credited_kes >= 0),
+  deposit_paid_kes INT NOT NULL DEFAULT 0 CHECK (deposit_paid_kes >= 0),
+  payment_method TEXT NOT NULL DEFAULT 'mpesa' CHECK (payment_method IN ('mpesa', 'rtgs', 'credit_14d', 'cash')),
+  status TEXT NOT NULL CHECK (status IN (
+    'visit_booked', 'measured', 'cutting', 'tailoring', 'qc_ready', 'dispatched', 'installed', 'cancelled'
+  )),
+  milestone_photos JSONB NOT NULL DEFAULT '[]',
+  waybill_info JSONB,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  UNIQUE (shop_id, order_code)
+);
+
+-- 7. ORDER LINE ITEMS (Fundi QR Cut-Sheets)
+CREATE TABLE order_items (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  order_id UUID NOT NULL REFERENCES orders(id) ON DELETE CASCADE,
+  fabric_id UUID NOT NULL REFERENCES fabrics(id),
+  roll_id UUID REFERENCES fabric_rolls(id),
+  window_label TEXT NOT NULL,
+  width_cm INT NOT NULL CHECK (width_cm > 0),
+  height_cm INT NOT NULL CHECK (height_cm > 0),
+  fullness NUMERIC(3,1) NOT NULL CHECK (fullness IN (1.5, 2.0, 2.5, 3.0)),
+  pleat_style TEXT NOT NULL CHECK (pleat_style IN ('eyelet', 'ripple_wave', 'french_pleat')),
+  hardware_type TEXT NOT NULL CHECK (hardware_type IN ('double_rod', 'ceiling_track', 'motorized_rail')),
+  include_sheer BOOLEAN NOT NULL DEFAULT true,
+  include_lining BOOLEAN NOT NULL DEFAULT false,
+  meters_allocated NUMERIC(7,2) NOT NULL CHECK (meters_allocated > 0),
+  assigned_fundi UUID REFERENCES users(id),
+  fundi_done BOOLEAN NOT NULL DEFAULT false,
+  fundi_photo_url TEXT
+);
+
+-- 8. IDEMPOTENT M-PESA TRANSACTIONS
+CREATE TABLE mpesa_transactions (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  shop_id UUID NOT NULL REFERENCES shops(id) ON DELETE CASCADE,
+  order_id UUID REFERENCES orders(id),
+  lead_id UUID REFERENCES leads(id),
+  checkout_request_id TEXT UNIQUE,
+  merchant_request_id TEXT,
+  mpesa_receipt TEXT UNIQUE,
+  phone TEXT NOT NULL,
+  amount_kes INT NOT NULL CHECK (amount_kes > 0),
+  purpose TEXT NOT NULL CHECK (purpose IN ('visit_fee', 'deposit', 'balance', 'b2b_invoice')),
+  status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'completed', 'failed')),
+  raw_payload JSONB,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+-- 9. WEBHOOK IDEMPOTENCY GUARD
+CREATE TABLE webhook_idempotency (
+  provider TEXT NOT NULL CHECK (provider IN ('whatsapp', 'daraja_stk', 'daraja_c2b')),
+  event_id TEXT NOT NULL,
+  processed_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  PRIMARY KEY (provider, event_id)
+);
+
+-- 10. ESTATE-PINNED INSTALLATION GALLERY WITH HOTSPOTS
+CREATE TABLE installation_gallery (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  shop_id UUID NOT NULL REFERENCES shops(id) ON DELETE CASCADE,
+  title TEXT NOT NULL,
+  estate TEXT NOT NULL,
+  property_type TEXT NOT NULL,
+  image_url TEXT NOT NULL,
+  hotspots JSONB NOT NULL,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+-- PERFORMANCE INDEXES
+CREATE INDEX idx_leads_sla ON leads (shop_id, status, created_at);
+CREATE INDEX idx_rolls_alloc ON fabric_rolls (fabric_id, status, available_meters);
+CREATE INDEX idx_orders_track ON orders (tracking_token);
+CREATE INDEX idx_mpesa_checkout ON mpesa_transactions (checkout_request_id);
+```
+
+Seed the database realistically with:
+* 1 shop (`Al-Noor Atelier & Textiles`, BBS Mall Eastleigh & Kilimani Showroom, Visit Fee `KES 1,000`, Paybill `522533`).
+* 6 users (`owner`: Abdi Noor, `salesman`: Hassan Ali & Grace Wanjiku, `fundi`: Juma Bakari, `b2b_dealer`: Horizon Interiors Kampala & Coast Drapes Mombasa).
+* **12 fabrics** across Turkish Heavy Velvet (`280cm`), 100% Blackout Charcoal (`280cm`), Designer Olive Linen (`140cm` narrow-width), Ottoman Silk Voile Sheer (`280cm`), Thermal Blackout Lining (`280cm`), and Zebra Office Blinds.
+* **22 physical fabric rolls** across dye lots (with at least 2 rolls deliberately below `6.0m` to showcase low-stock warnings).
+* **6 estate installations** (`Kilimani`, `Kileleshwa`, `Runda`, `Karen`, `Westlands`, `South C`) with exact `(x, y)` hotspot pins mapped to fabrics.
+* **8 leads** across `tiktok`, `google`, `instagram`, and `direct` (including 1 unclaimed lead created 22 minutes ago to demonstrate live 15-min SLA escalation!).
+* **4 active orders** including `#ORD-8821` (Retail Kilimani order at `tailoring` stage with tailoring table photo ready to inspect at `/track/kilimani-8821`) and `#ORD-8819` (Mombasa B2B Wholesale dispatched on Tahmeed Coach with waybill photo).
+
+---
+
+## 5. BACKEND DECISION PATHS, VERBATIM MATH, ATOMIC LOCKING & API CONTRACTS
+
+### 5.1 Verbatim Deterministic Curtain Math Engine (`src/lib/curtain-math.ts`)
+Implement this exact pure TypeScript module (zero AI involvement in math):
+
+```typescript
+export interface WindowSpecInput {
+  id: string;
+  label: string;
+  fabricId: string;
+  fabricSku: string;
+  rollWidthCm: 140 | 280 | 300;
+  retailPriceKes: number;
+  widthCm: number;
+  heightCm: number;
+  fullness: 1.5 | 2.0 | 2.5 | 3.0;
+  pleatStyle: 'eyelet' | 'ripple_wave' | 'french_pleat';
+  hardwareType: 'double_rod' | 'ceiling_track' | 'motorized_rail';
+  includeSheer: boolean;
+  includeBlackoutLining: boolean;
+}
+
+export interface ShopPricingRules {
+  sheerPricePerM: number;         // e.g. 750
+  blackoutLiningPerM: number;     // e.g. 650
+  tailoringPerM: number;          // e.g. 350
+  doubleRodPerM: number;          // e.g. 1200
+  ceilingTrackPerM: number;       // e.g. 1400
+  motorizedRailPerM: number;      // e.g. 8500
+  installationBaseKes: number;    // 0 (Free in Nairobi for orders > 15k)
+}
+
+export function calculateSingleWindow(win: WindowSpecInput, rules: ShopPricingRules) {
+  const widthM = win.widthCm / 100;
+  const heightM = win.heightCm / 100;
+
+  let mainMetersRaw = 0;
+  let calculationMode: 'wide_horizontal' | 'narrow_vertical_drops' = 'wide_horizontal';
+
+  if (win.rollWidthCm >= 280 && heightM <= 2.75) {
+    // Wide-width Turkish roll turned sideways: linear meters = (width * fullness) + 0.30m side hems
+    calculationMode = 'wide_horizontal';
+    mainMetersRaw = widthM * win.fullness + 0.30;
+  } else {
+    // Narrow 140cm roll OR double-height villa (> 2.75m drop): compute vertical panels
+    calculationMode = 'narrow_vertical_drops';
+    const rollWidthM = win.rollWidthCm / 100;
+    const panelsNeeded = Math.ceil((widthM * win.fullness) / rollWidthM);
+    mainMetersRaw = panelsNeeded * (heightM + 0.35); // +35cm top/bottom fold allowance
+  }
+
+  // Round up strictly to nearest 0.5m
+  const mainMeters = Math.ceil(mainMetersRaw * 2) / 2;
+  const sheerMeters = win.includeSheer ? Math.ceil((widthM * win.fullness + 0.30) * 2) / 2 : 0;
+
+  const mainFabricCost = mainMeters * win.retailPriceKes;
+  const sheerCost = sheerMeters * rules.sheerPricePerM;
+  const liningCost = win.includeBlackoutLining ? mainMeters * rules.blackoutLiningPerM : 0;
+
+  const hardwareRate =
+    win.hardwareType === 'motorized_rail'
+      ? rules.motorizedRailPerM
+      : win.hardwareType === 'ceiling_track'
+        ? rules.ceilingTrackPerM
+        : rules.doubleRodPerM;
+
+  const hardwareCost = Math.ceil(widthM * 2) / 2 * hardwareRate;
+  const tailoringCost = (mainMeters + sheerMeters) * rules.tailoringPerM;
+
+  const exactSubtotal = mainFabricCost + sheerCost + liningCost + hardwareCost + tailoringCost;
+
+  return {
+    windowId: win.id,
+    label: win.label,
+    calculationMode,
+    mainMeters,
+    sheerMeters,
+    breakdown: {
+      mainFabricCost,
+      sheerCost,
+      liningCost,
+      hardwareCost,
+      tailoringCost,
+    },
+    exactSubtotal,
+  };
+}
+
+export function calculateRoomQuote(windows: WindowSpecInput[], rules: ShopPricingRules) {
+  const perWindow = windows.map((w) => calculateSingleWindow(w, rules));
+  const exactTotal = perWindow.reduce((sum, item) => sum + item.exactSubtotal, 0) + rules.installationBaseKes;
+  const totalMainMeters = perWindow.reduce((sum, item) => sum + item.mainMeters, 0);
+  const totalSheerMeters = perWindow.reduce((sum, item) => sum + item.sheerMeters, 0);
+  const maxHeightCm = Math.max(...windows.map((w) => w.heightCm), 0);
+
+  return {
+    perWindow,
+    totalMainMeters,
+    totalSheerMeters,
+    exactTotal,
+    minEstimateKes: Math.round((exactTotal * 0.95) / 500) * 500,
+    maxEstimateKes: Math.round((exactTotal * 1.10) / 500) * 500,
+    escalateToCustom: maxHeightCm > 320 || windows.length >= 10,
+    escalationReason:
+      maxHeightCm > 320
+        ? 'Double-height drop (>320cm) requires site scaffolding & track audit'
+        : windows.length >= 10
+          ? 'Multi-unit bulk order (10+ windows) qualifies for project discount survey'
+          : null,
+  };
+}
+```
+
+### 5.2 Atomic Roll Locking & Mutex Transaction (`src/lib/inventory.ts`)
+* Acquire row-level lock (`FOR UPDATE` in PostgreSQL; deterministic async mutex lock in the in-memory fallback adapter so concurrency tests behave identically!).
+* Sort eligible rolls by `dye_lot` uniformity first so one multi-window room never gets two slightly different color shades.
+* Deduct `reserved_meters += needed`; if `available_meters - reserved_meters < 6.0`, set `status = 'low'` and emit a low-stock alert event; if `=== 0`, set `status = 'depleted'`.
+* On insufficient total unreserved stock across a single dye lot, roll back atomically and return `{ ok: false, code: 'INSUFFICIENT_DYELOT_STOCK', availableMaxMeters, suggestedFabricIds }`.
+
+### 5.3 API Route Contracts & Idempotency
+Implement these endpoints cleanly under `src/app/api/`:
+1. `POST /api/leads`:
+   * Validates phone (`254...`), stores `estimator_snapshot`, computes `intent_score` via bounded scorer, assigns salesman (or VIP owner+senior if `est_max_kes >= 80000` or `windows.length >= 6`), returns `{ leadCode, trackingLeadId, whatsappUrl, assignedToName }`.
+2. `POST /api/leads/sla-sweep`:
+   * Scans `status = 'new'` older than 15 minutes (respecting 08:00–20:00 EAT unless forced via test flag), reassigns to next active salesman, stamps `sla_escalated_at`, and appends to Owner Escalation Log.
+3. `POST /api/mpesa/stk-push`:
+   * Normalizes phone to `2547XXXXXXXX` / `2541XXXXXXXX`, validates purpose (`visit_fee` | `deposit` | `balance`), persists `pending` row in `mpesa_transactions`, dispatches Daraja STK Push (or realistic sandbox tracker), returns `{ checkoutRequestId, expiresAt }`.
+4. `POST /api/mpesa/callback` & `POST /api/mpesa/c2b`:
+   * Checks `webhook_idempotency` (`INSERT ... ON CONFLICT DO NOTHING`); if duplicate `event_id` or existing `mpesa_receipt`, returns `{ ok: true, deduplicated: true }` immediately without touching balances or rolls!
+   * On first valid completion: marks `mpesa_transactions.status = 'completed'`, upgrades lead to `visit_booked` or creates/credits `orders`, locks fabric rolls atomically if deposit, and emits WhatsApp/SMS confirmation.
+5. `POST /api/mpesa/query`:
+   * Queries STK status at `T+30s` if client is still waiting.
+6. `POST /api/orders/milestone` & `POST /api/orders/waybill`:
+   * Updates production stage, attaches timestamped *fundi* tailoring photo or cargo bus waybill metadata (`busCompany`, `plateNumber`, `driverPhone`, `receiptUrl`), and generates SMS/WhatsApp payload.
+7. `POST /api/wholesale/rfq` & `PATCH /api/wholesale/override`:
+   * Validates dealer OTP session, checks `(credit_used_kes + order_total) <= credit_limit_kes` if paying on 14-day credit, computes tiered roll discounts (`1–4`, `5–14`, `15+`), and supports Owner price override.
+8. `POST /api/whatsapp/ingest`:
+   * Runs the Bounded Intelligence Ingestion Pipeline (Section 6).
+
+---
+
+## 6. BOUNDED, LIGHTWEIGHT INTELLIGENCE LAYER (RELIABLE & ZERO-FAILURE)
+
+AI is strictly bounded as a **stateless extraction and classification assistant**—never permitted to compute shilling totals, alter fabric photo colors, or bypass database constraints:
+
+1. **WhatsApp-to-Web Catalog Ingestion (`src/lib/ai/catalog-parser.ts`):**
+   * **Stage 1 (Speech-to-Text Adapter):** Accepts audio or raw transcript primed with Nairobi domain vocabulary (`Turkish, sheer, velvet, blackout, linen, roll, mita, elfu, mia, Eastleigh, BBS, TRK, SHR`).
+   * **Stage 2 (Strict Schema Micro-LLM):** Calls Gemini Flash / OpenAI `gpt-4o-mini` (when API key present) inside an **`AbortController` 4,000ms hard timeout**, validating output strictly via **Zod**:
+     `{ sku, name, category, origin, rollWidthCm, blackoutRating, retailPriceKes, wholesaleBaseKes, rollCount, confidenceScore }`.
+   * **Stage 3 (Deterministic Regex Fallback — Guaranteed Zero-Crash):** Whenever the LLM API key is absent, times out (`> 4s`), throws malformed JSON, or returns `confidenceScore < 0.85` or missing `retailPriceKes`/`rollCount`, a pure TypeScript regex + Swahili numeral parser (`elfu moja = 1000`, `elfu mbili = 2000`, `mia tano = 500`, `arobaini = 40`, `thelathini = 30`, `ishirini = 20`) extracts all verifiable tokens, saves the item safely as `is_published: false` (**Draft**), and generates a structured **WhatsApp Interactive Confirmation Card** (`[Publish Now]`, `[Edit Price]`, `[Cancel]`). Corrupt data NEVER auto-publishes to live buyers!
+2. **Async Lead Intent & Urgency Classifier (`src/lib/ai/intent-scorer.ts`):**
+   * Executes under `300ms` on optional customer project notes + window payload. Uses fast keyword & value heuristics (`karen`, `runda`, `airbnb`, `hotel`, `motorized`, `urgent`, `container`, `rolls`, `moving Friday`) plus optional micro-LLM tagger to enrich `intent_score` (`standard` | `high_ticket` | `b2b`) and human-readable `intent_reason` for salesmen.
+3. **Color-Preserving Media Pipeline Spec (`src/lib/media/optimizer.ts`):**
+   * Enforces deterministic optimization metadata (EXIF stripping, ICC sRGB color lock—explicitly forbidding generative AI color saturation so physical swatches match screen previews—4:5 crop ratios, BlurHash placeholders, and `< 900KB` 720p H.264 video loop constraints).
+
+---
+
+## 7. COMPREHENSIVE TEST PLAN & "TESTING DURING CODING" BUILD PROTOCOL
+
+**MANDATORY ENGINEERING DIRECTIVE FOR THE BUILDER:**  
+Do **NOT** write all code blindly and leave testing for the end. You MUST execute an **Iterative Phase-Gated "Test-While-Building" Workflow**. At the conclusion of each phase below, write the corresponding automated test suite under `src/tests/`, run/verify every assertion (`vitest run` or TypeScript validation), fix any edge cases discovered, and verify zero errors before proceeding to the next phase.
+
+### Phase 1 Build Gate — Database Schema, Seed Integrity & Curtain Math Verification
+* **Build:** `schema.sql`, `repository.ts`, `seed.ts`, and `src/lib/curtain-math.ts`.
+* **Test Suite to Write & Execute Immediately (`src/tests/curtain-math.test.ts`):**
+  1. Wide-width `280cm` fabric on standard `300×240cm` sliding door at `2.5x` fullness -> assert `calculationMode === 'wide_horizontal'` and `mainMeters === 8.0` (`3.0 * 2.5 + 0.30 = 7.8 -> 8.0m`).
+  2. Narrow `140cm` designer linen on identical `300×240cm` window at `2.0x` fullness -> assert `calculationMode === 'narrow_vertical_drops'`, `panels = ceil(6.0 / 1.4) = 5`, `meters = 5 * (2.4 + 0.35) = 13.75 -> 14.0m`.
+  3. Double-height Karen villa (`350×440cm`) using `280cm` Turkish fabric -> assert automatic switch to `narrow_vertical_drops` because `heightM > 2.75`, AND assert `escalateToCustom === true`.
+  4. Multi-unit bulk trigger: 10 windows of standard `180×240cm` -> assert `escalateToCustom === true` with project discount survey message.
+  5. Rounding boundary precision: exact `.00`, `.25`, `.50`, `.75` meter fractions round up strictly to nearest `0.5m`.
+  6. Indicative range bounds: assert `minEstimateKes` (`95%`) and `maxEstimateKes` (`110%`) align cleanly to `KES 500` increments and zero `NaN` values exist when sheer/lining toggles are off.
+
+### Phase 2 Build Gate — Atomic Roll Locking, Concurrency & M-Pesa Idempotency
+* **Build:** `src/lib/inventory.ts`, `src/lib/mpesa.ts`, and `/api/mpesa/*`.
+* **Test Suite to Write & Execute Immediately (`src/tests/concurrency-idempotency.test.ts`):**
+  1. **Simultaneous Roll Depletion Race Test:** Create a roll with `available_meters = 15.0`, `reserved_meters = 0`. Fire `Promise.all()` with **10 concurrent order reservation requests** each demanding `10.0m`. Assert strictly **1 succeeds** (`reserved_meters === 10.0`), **9 reject cleanly** with `INSUFFICIENT_DYELOT_STOCK`, and `reserved_meters <= available_meters` holds mathematically!
+  2. **Low-Stock Alert Trigger:** Reserve `10.0m` from a `15.0m` roll (`5.0m` left `< 6.0m`). Assert roll `status === 'low'` and low-stock alert flag emits once.
+  3. **Duplicate M-Pesa Webhook Replay Attack:** Replay the exact same Daraja STK success payload (`mpesa_receipt = 'UA84K9L2MP'`) **5 times concurrently**. Assert `webhook_idempotency` blocks duplicates 2–5, `order.deposit_paid_kes` increments strictly once, and fabric rolls are locked strictly once.
+  4. **STK Timeout -> C2B Paybill Reconciliation Path:** Initiate STK Push (`status = 'pending'`), simulate timeout (no STK callback), trigger `POST /api/mpesa/c2b` with Account `QT4092` and `KES 1,000`. Assert transaction completes cleanly and lead upgrades to `visit_booked`.
+  5. **Phone Normalization Test:** Verify `0712345678`, `+254712345678`, `0110123456` normalize accurately to `254712345678` / `254110123456`, while malformed phones reject with `400`.
+
+### Phase 3 Build Gate — Bounded Intelligence Layer & Fault Injection
+* **Build:** `src/lib/ai/catalog-parser.ts` and `src/lib/ai/intent-scorer.ts`.
+* **Test Suite to Write & Execute Immediately (`src/tests/ai-parser.test.ts`):**
+  1. **Clean English Input:** `"TRK-301 | Sultan Velvet Emerald | Retail 2100 | Wholesale 1150 | 35 rolls | 100% blackout"` -> assert `confidenceScore >= 0.90` and `autoPublishEligible === true`.
+  2. **Swahili / Sheng / Somali-English Voice Transcript:** `"Hii ni Turkish velvet beige TRK-205, retail elfu moja mia nane, wholesale 950, rolls arobaini, blackout 100%"` -> assert deterministic Swahili numeral & keyword extractor accurately parses `sku: 'TRK-205'`, `retailPriceKes: 1800`, `wholesaleBaseKes: 950`, `rollCount: 40`, `blackoutRating: 100`.
+  3. **LLM 4-Second Timeout & Corrupted JSON Chaos Test:** Mock LLM throwing `AbortError` after `4000ms` AND mock malformed non-JSON string. Assert system never crashes, invokes deterministic regex fallback in `< 50ms`, saves item safely as `draft`, and returns structured WhatsApp confirmation card buttons (`[Publish Now]`, `[Edit Price]`, `[Cancel]`).
+  4. **Missing Price Guardrail:** Input missing retail price -> assert `is_published === false` (strictly blocked from publishing garbage!).
+  5. **Intent Scorer Verification:** Test `"Furnishing 6 Airbnbs in Kilimani urgent"` -> assert `high_ticket` classification.
+
+### Phase 4 Build Gate — Lead SLA Routing, B2B Credit Guardrails & Closed-Loop Attribution
+* **Build:** `src/lib/leads.ts`, `/api/leads/*`, `/api/wholesale/*`, and `/api/orders/*`.
+* **Test Suite to Write & Execute Immediately (`src/tests/leads-b2b-e2e.test.ts`):**
+  1. **Pre-WhatsApp Lead Persistence:** Simulate estimator submission (`?src=tiktok`) -> assert Lead `#QT-XXXX` exists in DB *before* returning the `wa.me` link and contains `source_channel: 'tiktok'`.
+  2. **VIP Routing Rule:** Estimate `>= KES 80,000` -> assert `intent_score === 'high_ticket'` and owner notification logged.
+  3. **15-Minute SLA Escalation Sweep:** Seed a `new` lead backdated 18 minutes during 10:00 EAT -> invoke `POST /api/leads/sla-sweep` -> assert lead reassigns to next active salesman and `sla_escalated_at` populates.
+  4. **B2B Tier Pricing & Credit Limit Enforcement:** Dealer with `KES 180,000` remaining credit attempts `KES 210,000` credit RFQ -> assert strict rejection (`CREDIT_LIMIT_EXCEEDED`); dealer with `15 rolls` receives Tier 3 roll pricing.
+  5. **Closed-Loop Attribution Accuracy:** Complete 1 `tiktok` order (`KES 30,000`) and 1 `google` order (`KES 120,000`) -> assert `/admin` attribution query outputs exact verified KES sums (`30,000` vs `120,000`), ignoring `lost` leads.
+
+### Phase 5 Build Gate — UI Responsiveness, Interaction Flows, Accessibility & Diagnostics
+* **Build:** All frontend pages (`/`, `/track/[token]`, `/wholesale`, `/admin`, `/fundi/[ticketId]`) and components.
+* **Verification Steps Executed Before Final Delivery:**
+  1. **TypeScript & Build Check:** Run `npx tsc --noEmit` and `npm run build` — strictly zero type errors, zero missing imports, zero broken image assets.
+  2. **Interactive Smoke Audit across All Routes:**
+     * `/` Hero Day/Night handle slides cleanly; Apartment package pre-loads Estimator; Collection `Moon` Torch Test swaps smoothly; Hotspot pin loads exact fabric into Estimator; STK Drawer tests all 4 simulation states (`Success`, `Cancelled`, `Timeout -> Paybill Fallback`, `Duplicate Replay`).
+     * `/track/kilimani-8821` displays 5-stage progress + *fundi* tailoring photo + balance M-Pesa trigger.
+     * `/wholesale` OTP login unlocks Roll Matrix, adds rolls across tier thresholds, submits RFQ, and displays Mombasa bus waybill receipt.
+     * `/admin` renders live SLA timer, attribution revenue chart, B2B override modal, and WhatsApp Bot Simulator.
+     * `/fundi/TKT-101` toggles seamlessly between English and Kiswahili and completes a job ticket.
+  3. **Viewport & Slow-3G Discipline:** Verify layouts at **`375px`** (no horizontal scrollbars, sticky bottom price dock never obscures form inputs), **`768px`**, and **`1440px`**. Verify contrast compliance (`#1C1917` on `#FAF8F5`) and keyboard `Tab` / `aria-label` accessibility on sliders and modals.
+  4. **In-App Test & Diagnostics Runner (Bonus Transparency Tab inside `/admin`):** Include a clean **`System Health & QA Suite`** tab inside `/admin` where the user can click **`Run Live Integrity Checks`** to execute and visually inspect live pass/fail checks for Curtain Math (`280cm` vs `140cm`), Atomic Roll Concurrency, Daraja Idempotency Replay, and AI Regex Fallback right in the browser!
+
+---
+
+## 8. FINAL PROJECT STRUCTURE & ZERO-COMPROMISE ACCEPTANCE BAR
+
+Organize the project cleanly:
+
+```text
+├── src/
+│   ├── app/
+│   │   ├── globals.css                    # Warm Alabaster, Espresso, Brass & Emerald design tokens
+│   │   ├── layout.tsx                     # Cormorant Garamond, Plus Jakarta Sans, JetBrains Mono fonts
+│   │   ├── page.tsx                       # Storefront: Hero Reveal, Packages, Collection, Estimator, Lookbook
+│   │   ├── track/[token]/page.tsx         # Client & Diaspora Live Milestone Portal + Printable Proforma
+│   │   ├── wholesale/page.tsx             # OTP-Gated B2B Roll Matrix, Credit Ledger & Cargo RFQ
+│   │   ├── admin/page.tsx                 # Owner Command Cockpit, Attribution, Leads SLA, Bot Sim & QA Tab
+│   │   ├── fundi/[ticketId]/page.tsx      # Bilingual EN/SW QR Cut-Sheet & Pleat Photo Uploader
+│   │   └── api/
+│   │       ├── health/route.ts
+│   │       ├── fabrics/route.ts
+│   │       ├── leads/route.ts             # Pre-WhatsApp persistence + VIP routing
+│   │       ├── leads/sla-sweep/route.ts   # 15-min SLA auto-reassignment
+│   │       ├── mpesa/
+│   │       │   ├── stk-push/route.ts
+│   │       │   ├── callback/route.ts
+│   │       │   ├── query/route.ts
+│   │       │   ├── c2b/route.ts
+│   │       │   └── status/[checkoutId]/route.ts
+│   │       ├── orders/
+│   │       │   ├── route.ts
+│   │       │   ├── milestone/route.ts
+│   │       │   └── waybill/route.ts
+│   │       ├── wholesale/
+│   │       │   ├── otp/route.ts
+│   │       │   ├── rfq/route.ts
+│   │       │   └── override/route.ts
+│   │       └── whatsapp/ingest/route.ts   # Zero-UI catalog ingestion + AI/regex fallback
+│   ├── components/
+│   │   ├── layout/                        # ArchitecturalNavbar, ModeSwitcher, Footer
+│   │   ├── storefront/                    # DayNightHeroSlider, PackageStrip, FabricCardTorch, EstateHotspots
+│   │   ├── estimator/                     # RoomBuilder, PleatFullnessSVG, LayerStacker, StickyPriceDock
+│   │   ├── mpesa/                         # STKPushBookingDrawer, PaybillFallbackCard
+│   │   ├── tracker/                       # MilestoneTimeline, FinancialLedger, PrintableInvoice
+│   │   ├── wholesale/                     # OtpGate, RollMatrixTable, BulkRfqDrawer, WaybillCard
+│   │   ├── admin/                         # KpiStrip, AttributionChart, LeadSlaDesk, WhatsAppBotSim, QaRunnerTab
+│   │   └── ui/                            # Design-system primitives (TabularNumber, StatusPill, Skeletons)
+│   ├── lib/
+│   │   ├── curtain-math.ts                # Pure deterministic 280cm/140cm math engine
+│   │   ├── inventory.ts                   # Atomic FOR UPDATE roll locking & dye-lot allocation
+│   │   ├── leads.ts                       # Lead ledger, VIP routing & 15m EAT SLA sweep
+│   │   ├── mpesa.ts                       # Daraja STK, Query, C2B & idempotency verification
+│   │   ├── phone.ts                       # Kenyan +254 / Ugandan +256 normalization
+│   │   ├── ai/
+│   │   │   ├── catalog-parser.ts          # STT + Zod-enforced Micro-LLM (4s timeout) + Swahili Regex Fallback
+│   │   │   └── intent-scorer.ts           # <300ms Urgency & High-Ticket Scorer
+│   │   ├── media/optimizer.ts             # Color-preserving crop/compression specs
+│   │   └── db/
+│   │       ├── schema.sql                 # Full PostgreSQL DDL
+│   │       ├── seed.ts                    # Rich Eastleigh/Kilimani/Kampala/Mombasa seed dataset
+│   │       └── repository.ts              # Unified PG + Atomic In-Memory Repository
+│   └── tests/
+│       ├── curtain-math.test.ts
+│       ├── concurrency-idempotency.test.ts
+│       ├── ai-parser.test.ts
+│       └── leads-b2b-e2e.test.ts
+```
+
+### Final Non-Negotiable Acceptance Criteria:
+1. **Zero Stubs or Dead Buttons:** Every link, filter, estimator stepper, torch video test, gallery hotspot, STK booking simulation + Paybill fallback, OTP dealer portal, WhatsApp admin bot simulator, Fundi bilingual cut-sheet, and QA diagnostics button works end-to-end.
+2. **Strict Phase-Gated Testing:** Write and execute tests at each phase (`curtain-math` -> `concurrency/idempotency` -> `ai-parser` -> `leads/b2b` -> `build & viewport audit`). Do not declare completion until `tsc`, `npm run build`, and every Vitest test pass 100%.
+3. **Unmistakable Luxury Craft & Kenyan Authenticity:** Every pixel uses the `#FAF8F5` / `#1C1917` / `#B8925A` / `#14593E` design language, `tabular-nums` KES pricing, zero broken imagery, and authentic Nairobi estates, Swahili/Sheng terms, and East African bus lines.
+
+Begin with **Phase 1** (Database Schema, Seed Data, Curtain Math Engine, and Phase 1 Unit Tests), verify all Phase 1 tests pass, and proceed methodically through Phase 5 until the entire application is built, verified, and production-ready.
