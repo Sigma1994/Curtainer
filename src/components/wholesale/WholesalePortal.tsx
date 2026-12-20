@@ -19,6 +19,8 @@ const CARRIER_HUBS = [
 
 export function WholesalePortal({ onNavigateTrack }: WholesalePortalProps) {
   const [phone, setPhone] = useState('+256772112233');
+  const [authMode, setAuthMode] = useState<'otp' | 'password'>('otp');
+  const [dealerPassword, setDealerPassword] = useState('');
   const [otpSent, setOtpSent] = useState(false);
   const [otpCode, setOtpCode] = useState('');
   const [authError, setAuthError] = useState<string | null>(null);
@@ -45,6 +47,25 @@ export function WholesalePortal({ onNavigateTrack }: WholesalePortalProps) {
       setAuthError(d.message || d.error || 'OTP verification failed.');
       return;
     }
+    setDealer(d.dealer);
+    setFabrics(d.fabrics);
+    setRolls(d.rolls);
+    setOrders(d.orders);
+  };
+
+  const loginWithPassword = async (targetPhone: string, password: string) => {
+    setAuthError(null);
+    const res = await fetch('/api/wholesale/login', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ phone: targetPhone, password }),
+    });
+    const d = await res.json();
+    if (!res.ok) {
+      setAuthError(d.message || d.error || 'Password login failed.');
+      return;
+    }
+    setDealerPassword('');
     setDealer(d.dealer);
     setFabrics(d.fabrics);
     setRolls(d.rolls);
@@ -123,6 +144,33 @@ export function WholesalePortal({ onNavigateTrack }: WholesalePortalProps) {
             </div>
           )}
 
+          <div className="flex items-center gap-1 p-1 bg-[var(--bg-stone-elevated)] rounded-lg">
+            <button
+              type="button"
+              onClick={() => {
+                setAuthMode('otp');
+                setAuthError(null);
+              }}
+              className={`flex-1 py-1.5 rounded-md text-xs font-medium transition-colors cursor-pointer ${
+                authMode === 'otp' ? 'bg-[var(--ink-primary)] text-white' : 'text-[var(--ink-secondary)]'
+              }`}
+            >
+              SMS OTP
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setAuthMode('password');
+                setAuthError(null);
+              }}
+              className={`flex-1 py-1.5 rounded-md text-xs font-medium transition-colors cursor-pointer ${
+                authMode === 'password' ? 'bg-[var(--ink-primary)] text-white' : 'text-[var(--ink-secondary)]'
+              }`}
+            >
+              Password
+            </button>
+          </div>
+
           <div className="space-y-3">
             <div>
               <label className="block text-xs font-medium text-[var(--ink-secondary)] mb-1">
@@ -136,7 +184,35 @@ export function WholesalePortal({ onNavigateTrack }: WholesalePortalProps) {
               />
             </div>
 
-            {!otpSent ? (
+            {authMode === 'password' ? (
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  loginWithPassword(phone, dealerPassword);
+                }}
+                className="space-y-3"
+              >
+                <div>
+                  <label className="block text-xs font-medium text-[var(--ink-secondary)] mb-1">
+                    Dealer Password
+                  </label>
+                  <input
+                    type="password"
+                    required
+                    value={dealerPassword}
+                    onChange={(e) => setDealerPassword(e.target.value)}
+                    placeholder="Issued by Al-Noor Trade admin"
+                    className="w-full px-3.5 py-2.5 text-sm rounded-lg bg-[var(--bg-alabaster)] border border-[var(--border-hairline)]"
+                  />
+                </div>
+                <button
+                  type="submit"
+                  className="w-full py-3 rounded-lg text-sm font-semibold bg-[var(--cta-emerald)] text-white hover:bg-[var(--cta-emerald-hover)] cursor-pointer"
+                >
+                  Sign In with Password
+                </button>
+              </form>
+            ) : !otpSent ? (
               <button
                 type="button"
                 onClick={async () => {

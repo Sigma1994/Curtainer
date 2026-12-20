@@ -1,5 +1,8 @@
 import { createSeedData, SHOP_ID } from './seed.ts';
 import type {
+  DailySummaryConfig,
+  DailySummaryDispatchRecord,
+  ExecutiveCredential,
   Fabric,
   FabricRoll,
   InstallationGalleryItem,
@@ -50,6 +53,9 @@ export interface StoreState {
   ticketSeq: number;
   salesmanRoundRobinIdx: number;
   smsOutbox: Array<{ id: string; to: string; message: string; channel: 'whatsapp' | 'sms'; createdAt: string }>;
+  dailySummaryConfig: DailySummaryConfig;
+  dailySummaryHistory: DailySummaryDispatchRecord[];
+  executiveCredential: ExecutiveCredential | null;
 }
 
 export class AtelierRepository {
@@ -92,6 +98,27 @@ export class AtelierRepository {
       ticketSeq: 103,
       salesmanRoundRobinIdx: 0,
       smsOutbox: [],
+      dailySummaryConfig: {
+        autoSendEnabled: true,
+        sendHourEat: 20,
+        sendMinuteEat: 0,
+        recipientPhones: ['254722884100'],
+        lowStockThresholdMeters: 6,
+        slaThresholdMinutes: 15,
+        includedSections: {
+          revenue: true,
+          pipeline: true,
+          staffSla: true,
+          marketing: true,
+          ordersLogistics: true,
+          inventory: true,
+          fundiFloor: true,
+          recommendations: true,
+        },
+        updatedAt: now.toISOString(),
+      },
+      dailySummaryHistory: [],
+      executiveCredential: null,
     };
   }
 
@@ -307,6 +334,47 @@ export class AtelierRepository {
 
   listOutbox() {
     return [...this.state.smsOutbox];
+  }
+
+  getDailySummaryConfig(): DailySummaryConfig {
+    return {
+      ...this.state.dailySummaryConfig,
+      recipientPhones: [...this.state.dailySummaryConfig.recipientPhones],
+      includedSections: { ...this.state.dailySummaryConfig.includedSections },
+    };
+  }
+
+  updateDailySummaryConfig(patch: Partial<DailySummaryConfig>): DailySummaryConfig {
+    const current = this.state.dailySummaryConfig;
+    this.state.dailySummaryConfig = {
+      ...current,
+      ...patch,
+      recipientPhones: patch.recipientPhones ? [...patch.recipientPhones] : [...current.recipientPhones],
+      includedSections: patch.includedSections
+        ? { ...current.includedSections, ...patch.includedSections }
+        : { ...current.includedSections },
+      updatedAt: new Date().toISOString(),
+    };
+    return this.getDailySummaryConfig();
+  }
+
+  listDailySummaryHistory(): DailySummaryDispatchRecord[] {
+    return [...this.state.dailySummaryHistory];
+  }
+
+  recordDailySummaryDispatch(entry: DailySummaryDispatchRecord) {
+    this.state.dailySummaryHistory.unshift(entry);
+    if (this.state.dailySummaryHistory.length > 50) {
+      this.state.dailySummaryHistory.length = 50;
+    }
+  }
+
+  getExecutiveCredential(): ExecutiveCredential | null {
+    return this.state.executiveCredential ? { ...this.state.executiveCredential } : null;
+  }
+
+  setExecutiveCredential(cred: ExecutiveCredential) {
+    this.state.executiveCredential = { ...cred };
   }
 }
 

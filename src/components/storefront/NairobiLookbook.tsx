@@ -21,18 +21,18 @@ export function NairobiLookbook({ items, onLoadHotspotLook }: NairobiLookbookPro
   }, [items, estateFilter]);
 
   return (
-    <section id="nairobi-homes" className="py-14 lg:py-20 bg-[var(--bg-alabaster)]">
+    <section id="nairobi-homes" className="py-14 lg:py-20 bg-[var(--bg-alabaster)] scroll-mt-16">
       <div className="max-w-7xl mx-auto px-4 sm:px-6">
         <div className="flex flex-col md:flex-row md:items-end justify-between gap-4 mb-8">
           <div>
             <p className="text-xs font-medium tracking-wider uppercase text-[var(--accent-brass-hover)]">
-              Verified Installations Across Nairobi
+              Real Customer Spaces
             </p>
             <h2 className="mt-1 font-serif-editorial text-3xl sm:text-4xl font-semibold text-[var(--ink-primary)]">
-              Steal This Nairobi Look
+              Installed in Nairobi Homes
             </h2>
             <p className="mt-2 text-sm text-[var(--ink-secondary)] max-w-xl">
-              Tap any brass pin on our finished apartments and villas to load the exact fabric, fullness, and pleat finish into your quote.
+              Tap any pin to load that exact curtain style into your quote above.
             </p>
           </div>
         </div>
@@ -91,18 +91,18 @@ export function NairobiLookbook({ items, onLoadHotspotLook }: NairobiLookbookPro
                       <button
                         type="button"
                         onClick={() => setActivePinId(open ? null : pin.id)}
-                        aria-label={`Inspect ${pin.label} hotspot`}
+                        aria-label={`Inspect ${pin.label}`}
                         className="w-7 h-7 -translate-x-1/2 -translate-y-1/2 rounded-full bg-[var(--ink-primary)] border-2 border-[var(--accent-brass)] text-[var(--accent-brass)] shadow-lg flex items-center justify-center text-xs font-bold hover:scale-110 transition-transform cursor-pointer"
                       >
                         +
                       </button>
 
                       {open && (
-                        <div className="absolute z-20 left-3 top-3 w-60 rounded-lg bg-[var(--glass-alabaster)] backdrop-blur-md border border-[var(--border-strong)] p-3 shadow-xl text-left">
-                          <p className="font-mono-code text-[10px] text-[var(--ink-muted)]">
-                            {pin.fabricSku} · {pin.fullness}x {pin.pleatStyle.replace('_', ' ')}
+                        <div className="absolute z-20 left-3 top-3 w-56 rounded-lg bg-[var(--glass-alabaster)] backdrop-blur-md border border-[var(--border-strong)] p-3 shadow-xl text-left">
+                          <p className="text-xs font-semibold text-[var(--ink-primary)]">{pin.label}</p>
+                          <p className="text-[11px] text-[var(--ink-secondary)] mt-0.5 capitalize">
+                            {pin.pleatStyle.replace('_', ' ')} · {pin.includeSheer ? 'With daytime sheer' : 'Single layer'}
                           </p>
-                          <p className="text-xs font-semibold text-[var(--ink-primary)] mt-0.5">{pin.label}</p>
                           <p className="text-xs tabular-nums font-bold text-[var(--cta-emerald)] mt-1">
                             {formatKes(pin.pricePerM)} / m
                           </p>
@@ -111,7 +111,7 @@ export function NairobiLookbook({ items, onLoadHotspotLook }: NairobiLookbookPro
                             onClick={() => onLoadHotspotLook(pin)}
                             className="mt-2.5 w-full py-1.5 px-2.5 rounded text-[11px] font-semibold bg-[var(--cta-emerald)] text-white hover:bg-[var(--cta-emerald-hover)] inline-flex items-center justify-center gap-1 cursor-pointer"
                           >
-                            Calculate This Exact Look
+                            Use This Style
                             <ArrowUpRight className="w-3.5 h-3.5" />
                           </button>
                         </div>
@@ -136,7 +136,7 @@ export function NairobiLookbook({ items, onLoadHotspotLook }: NairobiLookbookPro
 
                 <div className="mt-4 pt-3 border-t border-[var(--border-hairline)] flex items-center justify-between text-xs text-[var(--ink-muted)]">
                   <span>
-                    {item.windowCount} Windows · Installed in {item.turnaroundHours}hrs
+                    {item.windowCount} windows · Hung in {item.turnaroundHours} hrs
                   </span>
                   {item.hotspots[0] && (
                     <button
@@ -144,7 +144,7 @@ export function NairobiLookbook({ items, onLoadHotspotLook }: NairobiLookbookPro
                       onClick={() => onLoadHotspotLook(item.hotspots[0])}
                       className="font-semibold text-[var(--cta-emerald)] hover:underline cursor-pointer"
                     >
-                      Load Look
+                      Use This Style
                     </button>
                   )}
                 </div>

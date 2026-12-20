@@ -30,6 +30,8 @@ export interface Shop {
   createdAt: string;
 }
 
+export type DealerAccessMode = 'otp' | 'password' | 'both';
+
 export interface User {
   id: string;
   shopId: string;
@@ -40,6 +42,9 @@ export interface User {
   isActive: boolean;
   creditLimitKes: number;
   creditUsedKes: number;
+  accessMode?: DealerAccessMode;
+  passwordSalt?: string;
+  passwordHash?: string;
   createdAt: string;
 }
 
@@ -233,3 +238,43 @@ export interface LowStockAlert {
   remainingMeters: number;
   createdAt: string;
 }
+
+export type DailySummarySectionKey =
+  | 'revenue'
+  | 'pipeline'
+  | 'staffSla'
+  | 'marketing'
+  | 'ordersLogistics'
+  | 'inventory'
+  | 'fundiFloor'
+  | 'recommendations';
+
+export interface DailySummaryConfig {
+  autoSendEnabled: boolean;
+  sendHourEat: number;
+  sendMinuteEat: number;
+  recipientPhones: string[];
+  lowStockThresholdMeters: number;
+  slaThresholdMinutes: number;
+  includedSections: Record<DailySummarySectionKey, boolean>;
+  lastAutoSentDateEat?: string;
+  updatedAt: string;
+}
+
+export interface DailySummaryDispatchRecord {
+  id: string;
+  trigger: 'scheduled_eat' | 'manual_portal' | 'whatsapp_command';
+  recipients: string[];
+  summaryDateEat: string;
+  messagePreview: string;
+  messageFull: string;
+  sentAt: string;
+}
+
+export interface ExecutiveCredential {
+  salt: string;
+  hash: string;
+  claimedAt: string;
+  updatedAt: string;
+}
+

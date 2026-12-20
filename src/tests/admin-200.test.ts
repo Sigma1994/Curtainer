@@ -1,6 +1,7 @@
 import http from 'node:http';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { createApp } from '../../server.ts';
+import { issueExecutiveSessionToken } from '../lib/admin-auth.ts';
 import { ingestWhatsAppCatalogMessage } from '../lib/ai/catalog-parser.ts';
 import {
   clearWhatsAppAdminSessions,
@@ -1373,8 +1374,15 @@ describe('Al-Noor WhatsApp Admin Feature — 200-Case Comprehensive Suite', () =
   describe('Group J (181–200): Live Express Routes & Meta Cloud API Webhook', () => {
     let server: http.Server;
     let baseUrl: string;
+    let ownerToken: string;
+
+    const authHeaders = (json = false): Record<string, string> => ({
+      Authorization: `Bearer ${ownerToken}`,
+      ...(json ? { 'Content-Type': 'application/json' } : {}),
+    });
 
     beforeAll(async () => {
+      ownerToken = issueExecutiveSessionToken().token;
       const app = createApp();
       await new Promise<void>((resolve) => {
         server = app.listen(0, '127.0.0.1', () => {
@@ -1489,7 +1497,7 @@ describe('Al-Noor WhatsApp Admin Feature — 200-Case Comprehensive Suite', () =
     it('189. POST /api/whatsapp/admin-command rejects missing text with 400', async () => {
       const res = await fetch(`${baseUrl}/api/whatsapp/admin-command`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: authHeaders(true),
         body: JSON.stringify({ senderPhone: OWNER }),
       });
       expect(res.status).toBe(400);
@@ -1497,7 +1505,7 @@ describe('Al-Noor WhatsApp Admin Feature — 200-Case Comprehensive Suite', () =
     it('190. POST /api/whatsapp/admin-command rejects malformed phone with 400', async () => {
       const res = await fetch(`${baseUrl}/api/whatsapp/admin-command`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: authHeaders(true),
         body: JSON.stringify({ senderPhone: '123', text: 'pulse' }),
       });
       expect(res.status).toBe(400);
@@ -1505,7 +1513,7 @@ describe('Al-Noor WhatsApp Admin Feature — 200-Case Comprehensive Suite', () =
     it('191. POST /api/whatsapp/admin-command handles "Is there a salesman who is doing bad" via HTTP', async () => {
       const res = await fetch(`${baseUrl}/api/whatsapp/admin-command`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: authHeaders(true),
         body: JSON.stringify({
           senderPhone: OWNER,
           text: 'Is there a salesman who is doing bad',
@@ -1520,7 +1528,7 @@ describe('Al-Noor WhatsApp Admin Feature — 200-Case Comprehensive Suite', () =
     it('192. POST /api/whatsapp/admin-command multi-turn HTTP conversation changes live price', async () => {
       await fetch(`${baseUrl}/api/whatsapp/admin-command`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: authHeaders(true),
         body: JSON.stringify({
           senderPhone: OWNER,
           text: 'I want to change prices of some curtains',
@@ -1529,7 +1537,7 @@ describe('Al-Noor WhatsApp Admin Feature — 200-Case Comprehensive Suite', () =
       });
       const t2 = await fetch(`${baseUrl}/api/whatsapp/admin-command`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: authHeaders(true),
         body: JSON.stringify({ senderPhone: OWNER, text: '1 to 2390', simulateFault: 'timeout' }),
       });
       const json = await t2.json();
@@ -1539,7 +1547,7 @@ describe('Al-Noor WhatsApp Admin Feature — 200-Case Comprehensive Suite', () =
     it('193. POST /api/whatsapp/admin-command HTTP 2-photo upload updates GET /api/storefront gallery', async () => {
       await fetch(`${baseUrl}/api/whatsapp/admin-command`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: authHeaders(true),
         body: JSON.stringify({
           senderPhone: OWNER,
           text: 'Turkish velvet curtains 60 rolls @ 1800/m new stock, installation example pics are above',
@@ -1557,14 +1565,14 @@ describe('Al-Noor WhatsApp Admin Feature — 200-Case Comprehensive Suite', () =
       );
     });
     it('194. GET /api/admin/overview reflects live KPIs & attribution', async () => {
-      const res = await fetch(`${baseUrl}/api/admin/overview`);
+      const res = await fetch(`${baseUrl}/api/admin/overview`, { headers: authHeaders() });
       const json = await res.json();
       expect(res.status).toBe(200);
       expect(json.kpis.todayMpesaKes).toBe(101000);
       expect(json.attribution.length).toBeGreaterThan(0);
     });
     it('195. POST /api/admin/qa-diagnostics returns allPassed = true', async () => {
-      const res = await fetch(`${baseUrl}/api/admin/qa-diagnostics`, { method: 'POST' });
+      const res = await fetch(`${baseUrl}/api/admin/qa-diagnostics`, { method: 'POST', headers: authHeaders() });
       const json = await res.json();
       expect(res.status).toBe(200);
       expect(json.allPassed).toBe(true);
@@ -1572,7 +1580,7 @@ describe('Al-Noor WhatsApp Admin Feature — 200-Case Comprehensive Suite', () =
     it('196. POST /api/whatsapp/ingest supports images array directly', async () => {
       const res = await fetch(`${baseUrl}/api/whatsapp/ingest`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: authHeaders(true),
         body: JSON.stringify({
           transcript: 'TRK-910 | Velvet Bronze | Retail 2000 | 15 rolls | installation pics above',
           images: [
@@ -1589,7 +1597,7 @@ describe('Al-Noor WhatsApp Admin Feature — 200-Case Comprehensive Suite', () =
     it('197. POST /api/whatsapp/ingest returns 400 when transcript missing', async () => {
       const res = await fetch(`${baseUrl}/api/whatsapp/ingest`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: authHeaders(true),
         body: JSON.stringify({}),
       });
       expect(res.status).toBe(400);
@@ -1599,7 +1607,7 @@ describe('Al-Noor WhatsApp Admin Feature — 200-Case Comprehensive Suite', () =
       fab.isPublished = false;
       const res = await fetch(`${baseUrl}/api/fabrics/${fab.id}/publish`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: authHeaders(true),
         body: JSON.stringify({ retailPriceKes: 2180 }),
       });
       expect(res.status).toBe(200);
@@ -1608,14 +1616,14 @@ describe('Al-Noor WhatsApp Admin Feature — 200-Case Comprehensive Suite', () =
     });
     it('199. PATCH /api/leads/:id/claim stops SLA breach on lead', async () => {
       const lead = db.listLeads().find((l) => l.status === 'new')!;
-      const res = await fetch(`${baseUrl}/api/leads/${lead.id}/claim`, { method: 'PATCH' });
+      const res = await fetch(`${baseUrl}/api/leads/${lead.id}/claim`, { method: 'PATCH', headers: authHeaders() });
       expect(res.status).toBe(200);
       expect(db.getLeadById(lead.id)?.status).toBe('contacted');
     });
     it('200. POST /api/leads/sla-sweep via HTTP escalates breached quotes & updates overview', async () => {
       const res = await fetch(`${baseUrl}/api/leads/sla-sweep`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: authHeaders(true),
         body: JSON.stringify({ forceBusinessHours: true }),
       });
       const json = await res.json();

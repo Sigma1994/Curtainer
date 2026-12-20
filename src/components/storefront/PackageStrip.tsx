@@ -21,10 +21,29 @@ export interface ApartmentPackagePreset {
 
 export const NAIROBI_PACKAGES: ApartmentPackagePreset[] = [
   {
+    id: 'pkg-single-window',
+    title: '1 Single Window',
+    subtitle: '1 window · Bedroom, lounge, or balcony',
+    priceRangeLabel: 'From KES 8,500',
+    windows: [
+      {
+        label: 'Window 1',
+        widthCm: 200,
+        heightCm: 240,
+        preferredSku: 'TRK-104',
+        fullness: 2.0,
+        pleatStyle: 'eyelet',
+        hardwareType: 'double_rod',
+        includeSheer: true,
+        includeBlackoutLining: false,
+      },
+    ],
+  },
+  {
     id: 'pkg-studio',
-    title: 'Studio / 1-Bedroom',
-    subtitle: '2 Windows · Warm Chenille + Sheer',
-    priceRangeLabel: 'Est. KES 18,000–26,000',
+    title: '1-Bedroom / Studio',
+    subtitle: '2 windows · Curtain + daytime sheer',
+    priceRangeLabel: 'KES 18,000 – 26,000',
     windows: [
       {
         label: 'Living Balcony',
@@ -52,9 +71,9 @@ export const NAIROBI_PACKAGES: ApartmentPackagePreset[] = [
   },
   {
     id: 'pkg-2br-airbnb',
-    title: '2-Bedroom Airbnb Pack',
-    subtitle: '4 Windows · 100% Torch Blackout',
-    priceRangeLabel: 'Est. KES 34,000–48,000',
+    title: '2-Bedroom / Airbnb',
+    subtitle: '4 windows · Blackout + daytime sheer',
+    priceRangeLabel: 'KES 34,000 – 48,000',
     popular: true,
     windows: [
       {
@@ -105,9 +124,9 @@ export const NAIROBI_PACKAGES: ApartmentPackagePreset[] = [
   },
   {
     id: 'pkg-3br',
-    title: '3-Bedroom Residence',
-    subtitle: '6 Windows · Kilimani / Kileleshwa Spec',
-    priceRangeLabel: 'Est. KES 52,000–75,000',
+    title: '3-Bedroom Home',
+    subtitle: '6 windows · Living room & bedrooms',
+    priceRangeLabel: 'KES 52,000 – 75,000',
     windows: [
       { label: 'Lounge Slider', widthCm: 320, heightCm: 260, preferredSku: 'TRK-104', fullness: 2.5, pleatStyle: 'ripple_wave', hardwareType: 'ceiling_track', includeSheer: true, includeBlackoutLining: false },
       { label: 'Dining Alcove', widthCm: 220, heightCm: 250, preferredSku: 'TRK-104', fullness: 2.5, pleatStyle: 'ripple_wave', hardwareType: 'ceiling_track', includeSheer: true, includeBlackoutLining: false },
@@ -119,9 +138,9 @@ export const NAIROBI_PACKAGES: ApartmentPackagePreset[] = [
   },
   {
     id: 'pkg-villa',
-    title: 'Karen / Runda Villa (>3.2m)',
-    subtitle: 'Double-Height Drops · Custom Survey',
-    priceRangeLabel: '300cm / 140cm Drops',
+    title: 'High-Ceiling Villa',
+    subtitle: 'Tall windows over 3.2m · Site measure',
+    priceRangeLabel: 'Custom quote',
     windows: [
       { label: 'Double-Height Atrium', widthCm: 360, heightCm: 420, preferredSku: 'TRK-312', fullness: 3.0, pleatStyle: 'french_pleat', hardwareType: 'motorized_rail', includeSheer: true, includeBlackoutLining: true },
       { label: 'Veranda Terrace', widthCm: 300, heightCm: 280, preferredSku: 'LIN-140', fullness: 2.5, pleatStyle: 'french_pleat', hardwareType: 'ceiling_track', includeSheer: true, includeBlackoutLining: true },
@@ -130,9 +149,9 @@ export const NAIROBI_PACKAGES: ApartmentPackagePreset[] = [
   },
   {
     id: 'pkg-office',
-    title: 'Executive Office Blinds',
-    subtitle: 'Zebra / Motorized · Westlands Spec',
-    priceRangeLabel: 'From KES 4,500/win',
+    title: 'Office Blinds',
+    subtitle: '2 wide windows · Zebra or roller blinds',
+    priceRangeLabel: 'From KES 4,500 / window',
     windows: [
       { label: 'Boardroom Facade', widthCm: 300, heightCm: 240, preferredSku: 'BLD-601', fullness: 1.5, pleatStyle: 'ripple_wave', hardwareType: 'ceiling_track', includeSheer: false, includeBlackoutLining: false },
       { label: 'Executive Suite', widthCm: 200, heightCm: 240, preferredSku: 'BLD-601', fullness: 1.5, pleatStyle: 'ripple_wave', hardwareType: 'ceiling_track', includeSheer: false, includeBlackoutLining: false },
@@ -143,21 +162,30 @@ export const NAIROBI_PACKAGES: ApartmentPackagePreset[] = [
 export function PackageStrip({
   selectedId,
   onSelectPackage,
+  onBookUndecidedCount,
 }: {
   selectedId: string | null;
   onSelectPackage: (pkg: ApartmentPackagePreset) => void;
+  onBookUndecidedCount?: () => void;
 }) {
   return (
-    <section className="border-b border-[var(--border-hairline)] bg-[var(--bg-linen)]">
-      <div className="max-w-7xl mx-auto px-4 sm:px-6 py-6">
-        <div className="flex items-baseline justify-between mb-4">
-          <h2 className="font-serif-editorial text-xl sm:text-2xl font-semibold text-[var(--ink-primary)]">
-            Quick Nairobi Residence Presets
-          </h2>
-          <span className="text-xs text-[var(--ink-muted)] hidden sm:inline">Tap any layout to load instant window math</span>
+    <section id="packages" className="border-b border-[var(--border-hairline)] bg-[var(--bg-linen)] scroll-mt-16">
+      <div className="max-w-7xl mx-auto px-4 sm:px-6 py-8">
+        <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-2 mb-5">
+          <div>
+            <p className="text-xs font-medium tracking-wider uppercase text-[var(--accent-brass-hover)]">
+              Step 1 of 3
+            </p>
+            <h2 className="mt-1 font-serif-editorial text-2xl sm:text-3xl font-semibold text-[var(--ink-primary)]">
+              Start With 1 Window or a Home Size
+            </h2>
+          </div>
+          <span className="text-xs text-[var(--ink-secondary)]">
+            You can always add, remove, or edit windows in Step 3
+          </span>
         </div>
 
-        <div className="flex lg:grid lg:grid-cols-5 gap-3.5 overflow-x-auto pb-1 snap-x">
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3.5">
           {NAIROBI_PACKAGES.map((pkg) => {
             const active = selectedId === pkg.id;
             return (
@@ -165,14 +193,14 @@ export function PackageStrip({
                 key={pkg.id}
                 type="button"
                 onClick={() => onSelectPackage(pkg)}
-                className={`min-w-[230px] lg:min-w-0 snap-start text-left p-4 rounded-xl border transition-all cursor-pointer ${
+                className={`text-left p-4 rounded-xl border transition-all cursor-pointer ${
                   active
                     ? 'bg-[var(--bg-alabaster)] border-[var(--accent-brass)] ring-1 ring-[var(--accent-brass)] shadow-sm'
                     : 'bg-[var(--bg-alabaster)] border-[var(--border-hairline)] hover:border-[var(--border-strong)]'
                 }`}
               >
                 <div className="flex items-center justify-between gap-2">
-                  <span className="text-sm font-semibold text-[var(--ink-primary)] truncate">{pkg.title}</span>
+                  <span className="text-sm font-semibold text-[var(--ink-primary)]">{pkg.title}</span>
                   {pkg.popular && (
                     <span className="text-[10px] font-semibold uppercase tracking-wider text-[var(--accent-brass-hover)] whitespace-nowrap shrink-0">
                       Popular
@@ -185,6 +213,22 @@ export function PackageStrip({
             );
           })}
         </div>
+
+        {onBookUndecidedCount && (
+          <div className="mt-4 rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-alabaster)] px-4 py-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <p className="text-xs sm:text-sm text-[var(--ink-secondary)]">
+              <span className="font-semibold text-[var(--ink-primary)]">Not sure how many windows or curtains you need yet?</span>{' '}
+              Skip the count — our fundi brings swatches and measures everything during your home visit.
+            </p>
+            <button
+              type="button"
+              onClick={onBookUndecidedCount}
+              className="text-xs font-semibold text-[var(--cta-emerald)] hover:underline whitespace-nowrap shrink-0 text-left sm:text-right cursor-pointer"
+            >
+              Decide during home visit →
+            </button>
+          </div>
+        )}
       </div>
     </section>
   );

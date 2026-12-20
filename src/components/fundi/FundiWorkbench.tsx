@@ -1,6 +1,8 @@
 import React, { useEffect, useState } from 'react';
 import { AlertTriangle, Camera, CheckCircle2, Languages, Scissors } from 'lucide-react';
 import type { Fabric, FabricRoll, Order, OrderItem, User } from '../../lib/db/types.ts';
+import { authFetch } from '../../lib/firebase.ts';
+import { PhotoUploadControl } from '../admin/PhotoUploadControl.tsx';
 import { DeterministicQrSvg } from '../visuals/TextileArtwork.tsx';
 
 type TicketDetails = OrderItem & {
@@ -21,9 +23,10 @@ export function FundiWorkbench({
   const [ticket, setTicket] = useState<TicketDetails | null>(null);
   const [allTickets, setAllTickets] = useState<Array<{ ticketCode: string; windowLabel: string; fundiDone: boolean }>>([]);
   const [completing, setCompleting] = useState(false);
+  const [proofPhotoUrl, setProofPhotoUrl] = useState<string>('');
 
   const loadTicket = async (code: string) => {
-    const res = await fetch(`/api/fundi/${encodeURIComponent(code)}`);
+    const res = await authFetch(`/api/fundi/${encodeURIComponent(code)}`);
     if (!res.ok) return;
     const d = await res.json();
     setTicket(d.ticket);
@@ -38,10 +41,9 @@ export function FundiWorkbench({
     if (!ticket) return;
     setCompleting(true);
     try {
-      await fetch(`/api/fundi/${encodeURIComponent(ticket.ticketCode)}/complete`, {
+      await authFetch(`/api/fundi/${encodeURIComponent(ticket.ticketCode)}/complete`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ photoUrl: 'svg://tailoring-pleats' }),
+        body: JSON.stringify({ photoUrl: proofPhotoUrl || 'svg://tailoring-pleats' }),
       });
       await loadTicket(ticket.ticketCode);
     } finally {
@@ -195,21 +197,30 @@ export function FundiWorkbench({
               )}
             </div>
           ) : (
-            <button
-              type="button"
-              disabled={completing}
-              onClick={markDone}
-              className="w-full py-4 px-5 rounded-xl text-sm font-semibold bg-[var(--cta-emerald)] text-white hover:bg-[var(--cta-emerald-hover)] inline-flex items-center justify-center gap-2 cursor-pointer"
-            >
-              <Camera className="w-5 h-5" />
-              {completing
-                ? sw
-                  ? 'Inapakia Picha...'
-                  : 'Uploading Photo...'
-                : sw
-                  ? 'Pakia Picha ya Marinda & Kamilisha Kazi'
-                  : 'Upload Pleat Photo & Mark Done'}
-            </button>
+            <div className="space-y-3">
+              <PhotoUploadControl
+                targetType="fundi"
+                targetId={ticket.ticketCode}
+                currentUrl={proofPhotoUrl || undefined}
+                label={sw ? 'Picha Halisi ya Marinda (Si lazima)' : 'Real Pleat Proof Photo (Optional)'}
+                onUploaded={(url) => setProofPhotoUrl(url)}
+              />
+              <button
+                type="button"
+                disabled={completing}
+                onClick={markDone}
+                className="w-full py-4 px-5 rounded-xl text-sm font-semibold bg-[var(--cta-emerald)] text-white hover:bg-[var(--cta-emerald-hover)] inline-flex items-center justify-center gap-2 cursor-pointer"
+              >
+                <Camera className="w-5 h-5" />
+                {completing
+                  ? sw
+                    ? 'Inapakia Picha...'
+                    : 'Uploading Photo...'
+                  : sw
+                    ? 'Pakia Picha ya Marinda & Kamilisha Kazi'
+                    : 'Upload Pleat Photo & Mark Done'}
+              </button>
+            </div>
           )}
         </div>
       </div>

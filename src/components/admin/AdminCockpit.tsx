@@ -4,8 +4,10 @@ import {
   Bot,
   CheckCircle2,
   Clock,
+  Download,
   FlaskConical,
   ImagePlus,
+  LogOut,
   MessageSquare,
   RefreshCw,
   Send,
@@ -15,10 +17,20 @@ import {
 } from 'lucide-react';
 import type { CatalogIngestTrace, UploadedWhatsAppMedia } from '../../lib/ai/catalog-parser.ts';
 import type { AdminBotReply } from '../../lib/ai/whatsapp-admin-router.ts';
-import type { FabricRoll, Lead, LowStockAlert, Order, SlaEscalationLog, User } from '../../lib/db/types.ts';
+import type {
+  FabricRoll,
+  InstallationGalleryItem,
+  Lead,
+  LowStockAlert,
+  Order,
+  SlaEscalationLog,
+  User,
+} from '../../lib/db/types.ts';
+import { authFetch, logOut } from '../../lib/firebase.ts';
 import type { ChannelAttributionRow } from '../../lib/leads.ts';
 import { formatKes } from '../../lib/router.ts';
 import type { EnrichedFabric } from '../storefront/CollectionGrid.tsx';
+import { PhotoUploadControl } from './PhotoUploadControl.tsx';
 
 interface AdminOverviewData {
   kpis: {
@@ -123,10 +135,16 @@ const BOT_PRESETS: Array<{
 
 export function AdminCockpit({
   mode = 'owner',
+  heroImageUrl,
+  gallery = [],
+  onSignOut,
   onNavigateTrack,
   onCatalogUpdated,
 }: {
   mode?: 'owner' | 'staff';
+  heroImageUrl?: string;
+  gallery?: InstallationGalleryItem[];
+  onSignOut?: () => Promise<void>;
   onNavigateTrack: (token: string) => void;
   onCatalogUpdated?: () => void;
 }) {
@@ -165,14 +183,22 @@ export function AdminCockpit({
   const [qaResult, setQaResult] = useState<QaDiagnosticResponse | null>(null);
   const [qaRunning, setQaRunning] = useState(false);
 
+  // Photo selector state
+  const [selectedFabricPhotoId, setSelectedFabricPhotoId] = useState<string>('');
+  const [selectedGalleryPhotoId, setSelectedGalleryPhotoId] = useState<string>('');
+
   const loadData = useCallback(async () => {
-    const res = await fetch('/api/admin/overview');
+    const res = await authFetch('/api/admin/overview');
+    if (!res.ok) return;
     const json = await res.json();
     setData(json);
     if (!selectedOrderId && json.orders?.length > 0) {
       setSelectedOrderId(json.orders[0].id);
     }
-  }, [selectedOrderId]);
+    if (!selectedFabricPhotoId && json.fabrics?.length > 0) {
+      setSelectedFabricPhotoId(json.fabrics[0].id);
+    }
+  }, [selectedOrderId, selectedFabricPhotoId]);
 
   useEffect(() => {
     loadData();
@@ -184,14 +210,34 @@ export function AdminCockpit({
   };
 
   const triggerSlaSweep = async () => {
-    const res = await fetch('/api/leads/sla-sweep', {
+    const res = await authFetch('/api/leads/sla-sweep', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ forceBusinessHours: true }),
     });
     const d = await res.json();
     notify(`15-Min SLA Sweep completed: ${d.escalatedCount} lead(s) auto-reassigned.`);
     await loadData();
+  };
+
+  const downloadBackup = async () => {
+    try {
+      const res = await authFetch('/api/admin/backup-export');
+      if (!res.ok) {
+        const err = await res.json().catch(() => ({}));
+        notify(err.error || 'Owner role required to download backup.');
+        return;
+      }
+      const blob = await res.blob();
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `alnoor-backup-${new Date().toISOString().slice(0, 10)}.json`;
+      a.click();
+      URL.revokeObjectURL(url);
+      notify('JSON backup downloaded.');
+    } catch {
+      notify('Could not export backup.');
+    }
   };
 
   const handlePhotoFiles = async (files: FileList | null) => {
@@ -224,9 +270,8 @@ export function AdminCockpit({
 
     setBotLoading(true);
     try {
-      const res = await fetch('/api/whatsapp/admin-command', {
+      const res = await authFetch('/api/whatsapp/admin-command', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           senderPhone,
           text: textToSend,
@@ -270,9 +315,8 @@ export function AdminCockpit({
   };
 
   const publishDraft = async (fabricId: string) => {
-    await fetch(`/api/fabrics/${fabricId}/publish`, {
+    await authFetch(`/api/fabrics/${fabricId}/publish`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ retailPriceKes: editPriceInput ? Number(editPriceInput) : undefined }),
     });
     notify('Draft confirmed and published live to customer storefront!');
@@ -283,7 +327,7 @@ export function AdminCockpit({
   const runQaDiagnostics = async () => {
     setQaRunning(true);
     try {
-      const res = await fetch('/api/admin/qa-diagnostics', { method: 'POST' });
+      const res = await authFetch('/api/admin/qa-diagnostics', { method: 'POST' });
       const d = await res.json();
       setQaResult(d);
     } finally {
@@ -333,6 +377,24 @@ export function AdminCockpit({
               >
                 <RefreshCw className="w-3.5 h-3.5" />
                 Refresh
+              </button>
+              {mode === 'owner' && (
+                <button
+                  type="button"
+                  onClick={downloadBackup}
+                  className="px-3.5 py-2 rounded-lg text-xs font-medium bg-[var(--bg-espresso-card)] border border-[var(--border-dark-subtle)] hover:bg-white/10 inline-flex items-center gap-1.5 cursor-pointer"
+                >
+                  <Download className="w-3.5 h-3.5" />
+                  Backup JSON
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => (onSignOut ? onSignOut() : logOut())}
+                className="px-3.5 py-2 rounded-lg text-xs font-medium bg-[var(--bg-espresso-card)] border border-[var(--border-dark-subtle)] hover:bg-white/10 inline-flex items-center gap-1.5 cursor-pointer"
+              >
+                <LogOut className="w-3.5 h-3.5" />
+                Sign Out
               </button>
             </div>
           </div>
@@ -556,9 +618,8 @@ export function AdminCockpit({
                           <select
                             value={lead.assignedTo ?? ''}
                             onChange={async (e) => {
-                              await fetch(`/api/leads/${lead.id}/reassign`, {
+                              await authFetch(`/api/leads/${lead.id}/reassign`, {
                                 method: 'PATCH',
-                                headers: { 'Content-Type': 'application/json' },
                                 body: JSON.stringify({ userId: e.target.value }),
                               });
                               notify(`Reassigned ${lead.leadCode}.`);
@@ -583,7 +644,7 @@ export function AdminCockpit({
                             <button
                               type="button"
                               onClick={async () => {
-                                await fetch(`/api/leads/${lead.id}/claim`, { method: 'PATCH' });
+                                await authFetch(`/api/leads/${lead.id}/claim`, { method: 'PATCH' });
                                 notify(`Claimed ${lead.leadCode}. SLA timer stopped.`);
                                 await loadData();
                               }}
@@ -663,9 +724,8 @@ export function AdminCockpit({
                   <button
                     type="button"
                     onClick={async () => {
-                      await fetch('/api/wholesale/override', {
+                      await authFetch('/api/wholesale/override', {
                         method: 'PATCH',
-                        headers: { 'Content-Type': 'application/json' },
                         body: JSON.stringify({
                           orderId: selectedOrder.id,
                           newTotalKes: Number(overrideTotal || selectedOrder.totalAgreedKes),
@@ -728,9 +788,8 @@ export function AdminCockpit({
                 <button
                   type="button"
                   onClick={async () => {
-                    const res = await fetch('/api/orders/waybill', {
+                    const res = await authFetch('/api/orders/waybill', {
                       method: 'POST',
-                      headers: { 'Content-Type': 'application/json' },
                       body: JSON.stringify({
                         orderId: selectedOrder.id,
                         busCompany,
@@ -1092,6 +1151,96 @@ export function AdminCockpit({
                   )}
                 </div>
               )}
+            </div>
+
+            {/* Real Photos (Cloudinary) Uploader Section */}
+            <div className="lg:col-span-12 rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-linen)] p-6 space-y-4">
+              <div>
+                <h3 className="font-serif-editorial text-2xl font-semibold text-[var(--ink-primary)]">
+                  Real Photos (Cloudinary)
+                </h3>
+                <p className="text-xs text-[var(--ink-secondary)] mt-1">
+                  Upload real client &amp; showroom photos from your phone or paste an https:// link. Cloudinary automatically serves lightweight WebP/AVIF copies for Kenyan mobile data.
+                </p>
+              </div>
+              <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+                <PhotoUploadControl
+                  targetType="hero"
+                  currentUrl={heroImageUrl}
+                  label="Storefront Hero Photo"
+                  onUploaded={() => {
+                    notify('Storefront hero photo updated.');
+                    onCatalogUpdated?.();
+                  }}
+                />
+
+                <div className="space-y-2">
+                  <select
+                    value={selectedFabricPhotoId || data.fabrics[0]?.id || ''}
+                    onChange={(e) => setSelectedFabricPhotoId(e.target.value)}
+                    className="w-full px-3 py-2 rounded-lg text-xs bg-[var(--bg-alabaster)] border border-[var(--border-hairline)]"
+                  >
+                    {data.fabrics.map((f) => (
+                      <option key={f.id} value={f.id}>
+                        {f.sku} — {f.name}
+                      </option>
+                    ))}
+                  </select>
+                  {(() => {
+                    const activeFab = data.fabrics.find((f) => f.id === (selectedFabricPhotoId || data.fabrics[0]?.id));
+                    return activeFab ? (
+                      <PhotoUploadControl
+                        targetType="fabric"
+                        targetId={activeFab.id}
+                        currentUrl={activeFab.media.uploadedPhotoUrl}
+                        label={`Fabric Photo (${activeFab.sku})`}
+                        onUploaded={() => {
+                          notify(`Updated photo for ${activeFab.sku}.`);
+                          loadData();
+                          onCatalogUpdated?.();
+                        }}
+                      />
+                    ) : null;
+                  })()}
+                </div>
+
+                <div className="space-y-2">
+                  {gallery.length > 0 ? (
+                    <>
+                      <select
+                        value={selectedGalleryPhotoId || gallery[0]?.id || ''}
+                        onChange={(e) => setSelectedGalleryPhotoId(e.target.value)}
+                        className="w-full px-3 py-2 rounded-lg text-xs bg-[var(--bg-alabaster)] border border-[var(--border-hairline)]"
+                      >
+                        {gallery.map((g) => (
+                          <option key={g.id} value={g.id}>
+                            {g.estate} — {g.title}
+                          </option>
+                        ))}
+                      </select>
+                      {(() => {
+                        const activeGal = gallery.find((g) => g.id === (selectedGalleryPhotoId || gallery[0]?.id));
+                        return activeGal ? (
+                          <PhotoUploadControl
+                            targetType="lookbook"
+                            targetId={activeGal.id}
+                            currentUrl={activeGal.uploadedImageUrl}
+                            label={`Lookbook Photo (${activeGal.estate})`}
+                            onUploaded={() => {
+                              notify(`Updated lookbook photo for ${activeGal.estate}.`);
+                              onCatalogUpdated?.();
+                            }}
+                          />
+                        ) : null;
+                      })()}
+                    </>
+                  ) : (
+                    <div className="rounded-lg border border-dashed border-[var(--border-hairline)] p-4 text-xs text-[var(--ink-muted)]">
+                      No lookbook entries yet. Upload 2+ photos via the WhatsApp Bot above to create one.
+                    </div>
+                  )}
+                </div>
+              </div>
             </div>
           </div>
         )}

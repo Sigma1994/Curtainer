@@ -2,7 +2,8 @@ import { GoogleGenAI } from '@google/genai';
 import { z } from 'zod';
 import { db, type AtelierRepository } from '../db/repository.ts';
 import type { Fabric } from '../db/types.ts';
-import { buildDailyOwnerPulseDigest, computeMarketingAttribution, runSlaSweep } from '../leads.ts';
+import { buildExecutiveDailySummary } from '../daily-summary.ts';
+import { computeMarketingAttribution, runSlaSweep } from '../leads.ts';
 import { normalizeEastAfricaPhone } from '../phone.ts';
 import { attachCargoWaybill } from '../wholesale.ts';
 import {
@@ -680,14 +681,14 @@ export async function handleWhatsAppAdminMessage(
   switch (classified.intent) {
     case 'OWNER_PULSE': {
       sessions.delete(sessionKey);
-      const digest = buildDailyOwnerPulseDigest(repo);
+      const summary = buildExecutiveDailySummary(repo);
       return {
         authorized: true,
         commandType: 'OWNER_PULSE',
         intentStage,
         intentConfidence: classified.confidence,
         awaitingFollowUp: false,
-        replyText: digest.whatsappDigestText,
+        replyText: summary.whatsappFormattedText,
         quickReplies: ['Run 15m SLA sweep', 'Any low stock rolls?'],
         buttons: ['Run 15m SLA Sweep', 'Check Low Rolls'],
       };

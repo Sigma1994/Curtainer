@@ -22,7 +22,6 @@ type FilterCat = 'all' | 'velvet' | 'blackout' | 'sheer' | 'linen_140' | 'blinds
 
 export function CollectionGrid({ fabrics, loading, selectedFabricId, onSelectForQuote }: CollectionGridProps) {
   const [cat, setCat] = useState<FilterCat>('all');
-  const [widthFilter, setWidthFilter] = useState<'all' | 'wide_280' | 'narrow_140'>('all');
   const [search, setSearch] = useState('');
   const [torchMap, setTorchMap] = useState<Record<string, boolean>>({});
   const [inspectFabric, setInspectFabric] = useState<EnrichedFabric | null>(null);
@@ -35,33 +34,33 @@ export function CollectionGrid({ fabrics, loading, selectedFabricId, onSelectFor
       if (cat === 'linen_140' && f.rollWidthCm !== 140) return false;
       if (cat === 'blinds' && f.category !== 'blinds') return false;
 
-      if (widthFilter === 'wide_280' && f.rollWidthCm < 280) return false;
-      if (widthFilter === 'narrow_140' && f.rollWidthCm !== 140) return false;
-
       if (search.trim()) {
         const q = search.toLowerCase();
-        const hay = `${f.sku} ${f.name} ${f.origin} ${f.estateTags.join(' ')}`.toLowerCase();
+        const hay = `${f.sku} ${f.name} ${f.origin} ${f.category} ${f.media.textureKind} ${f.estateTags.join(' ')}`.toLowerCase();
         if (!hay.includes(q)) return false;
       }
       return true;
     });
-  }, [fabrics, cat, widthFilter, search]);
+  }, [fabrics, cat, search]);
 
   const toggleTorch = (id: string) => {
     setTorchMap((prev) => ({ ...prev, [id]: !prev[id] }));
   };
 
   return (
-    <section id="collection" className="py-14 lg:py-20 border-b border-[var(--border-hairline)] bg-[var(--bg-alabaster)]">
+    <section id="collection" className="py-14 lg:py-20 border-b border-[var(--border-hairline)] bg-[var(--bg-alabaster)] scroll-mt-16">
       <div className="max-w-7xl mx-auto px-4 sm:px-6">
         <div className="flex flex-col md:flex-row md:items-end justify-between gap-4 mb-8">
           <div>
             <p className="text-xs font-medium tracking-wider uppercase text-[var(--accent-brass-hover)]">
-              Live Eastleigh Roll Stock
+              Step 2 of 3
             </p>
             <h2 className="mt-1 font-serif-editorial text-3xl sm:text-4xl font-semibold text-[var(--ink-primary)]">
-              Turkish & Atelier Textile Collection
+              Choose Your Curtain Style
             </h2>
+            <p className="mt-1.5 text-sm text-[var(--ink-secondary)]">
+              Pick a fabric to update your instant price below. Tap Details for stock &amp; full specifications.
+            </p>
           </div>
 
           <div className="relative w-full md:w-72">
@@ -70,58 +69,35 @@ export function CollectionGrid({ fabrics, loading, selectedFabricId, onSelectFor
               type="text"
               value={search}
               onChange={(e) => setSearch(e.target.value)}
-              placeholder="Search SKU (TRK-104) or estate..."
+              placeholder="Search style, fabric, or room..."
               className="w-full pl-9 pr-3 py-2.5 text-sm rounded-lg bg-[var(--bg-linen)] border border-[var(--border-hairline)] focus:border-[var(--accent-brass)] focus:outline-none"
             />
           </div>
         </div>
 
-        {/* Interactive Filter Controls */}
-        <div className="flex flex-wrap items-center justify-between gap-3 mb-8">
-          <div className="flex items-center gap-1.5 overflow-x-auto pb-1">
-            {[
-              { id: 'all', label: 'All Fabrics' },
-              { id: 'velvet', label: 'Heavy Velvet' },
-              { id: 'blackout', label: '100% Blackout' },
-              { id: 'sheer', label: 'Turkish Sheer' },
-              { id: 'linen_140', label: '140cm Designer Linen' },
-              { id: 'blinds', label: 'Blinds' },
-            ].map((tab) => (
-              <button
-                key={tab.id}
-                type="button"
-                onClick={() => setCat(tab.id as FilterCat)}
-                className={`px-3.5 py-2 rounded-lg text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                  cat === tab.id
-                    ? 'bg-[var(--ink-primary)] text-[var(--ink-on-dark)]'
-                    : 'bg-[var(--bg-linen)] text-[var(--ink-secondary)] border border-[var(--border-hairline)] hover:text-[var(--ink-primary)]'
-                }`}
-              >
-                {tab.label}
-              </button>
-            ))}
-          </div>
-
-          <div className="flex items-center gap-1 p-1 rounded-lg bg-[var(--bg-linen)] border border-[var(--border-hairline)]">
-            {[
-              { id: 'all', label: 'All Widths' },
-              { id: 'wide_280', label: '280cm+ Wide' },
-              { id: 'narrow_140', label: '140cm Drops' },
-            ].map((w) => (
-              <button
-                key={w.id}
-                type="button"
-                onClick={() => setWidthFilter(w.id as 'all' | 'wide_280' | 'narrow_140')}
-                className={`px-2.5 py-1 rounded text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                  widthFilter === w.id
-                    ? 'bg-[var(--bg-alabaster)] text-[var(--ink-primary)] shadow-sm'
-                    : 'text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]'
-                }`}
-              >
-                {w.label}
-              </button>
-            ))}
-          </div>
+        {/* Single Clean Filter Row */}
+        <div className="flex items-center gap-1.5 overflow-x-auto pb-1 mb-8">
+          {[
+            { id: 'all', label: 'All' },
+            { id: 'blackout', label: 'Blackout' },
+            { id: 'velvet', label: 'Velvet' },
+            { id: 'sheer', label: 'Sheers' },
+            { id: 'linen_140', label: 'Linen' },
+            { id: 'blinds', label: 'Blinds' },
+          ].map((tab) => (
+            <button
+              key={tab.id}
+              type="button"
+              onClick={() => setCat(tab.id as FilterCat)}
+              className={`px-4 py-2 rounded-lg text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                cat === tab.id
+                  ? 'bg-[var(--ink-primary)] text-[var(--ink-on-dark)]'
+                  : 'bg-[var(--bg-linen)] text-[var(--ink-secondary)] border border-[var(--border-hairline)] hover:text-[var(--ink-primary)]'
+              }`}
+            >
+              {tab.label}
+            </button>
+          ))}
         </div>
 
         {/* Grid */}
@@ -133,20 +109,19 @@ export function CollectionGrid({ fabrics, loading, selectedFabricId, onSelectFor
           </div>
         ) : filtered.length === 0 ? (
           <div className="rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-linen)] p-12 text-center">
-            <p className="font-serif-editorial text-2xl text-[var(--ink-primary)]">No fabrics match that filter</p>
+            <p className="font-serif-editorial text-2xl text-[var(--ink-primary)]">No curtains match that filter</p>
             <p className="mt-2 text-sm text-[var(--ink-secondary)]">
-              Try clearing your SKU search or viewing both 280cm wide and 140cm narrow rolls.
+              Try clearing your search or showing all curtain styles.
             </p>
             <button
               type="button"
               onClick={() => {
                 setCat('all');
-                setWidthFilter('all');
                 setSearch('');
               }}
               className="mt-5 px-4 py-2 rounded-lg text-xs font-semibold bg-[var(--ink-primary)] text-white cursor-pointer"
             >
-              Reset Filters
+              Show All Curtains
             </button>
           </div>
         ) : (
@@ -156,6 +131,12 @@ export function CollectionGrid({ fabrics, loading, selectedFabricId, onSelectFor
               const isSelected = selectedFabricId === fabric.id;
               const lowRoll = fabric.rolls.some((r) => r.status === 'low') || fabric.totalUnreservedMeters < 12;
               const outOfStock = fabric.totalUnreservedMeters <= 0;
+              const benefitLine =
+                fabric.category === 'sheer'
+                  ? 'Soft daytime privacy'
+                  : fabric.category === 'blinds'
+                    ? 'Light-filtering blind'
+                    : `Blocks ${fabric.blackoutRating}% light`;
 
               return (
                 <article
@@ -166,7 +147,7 @@ export function CollectionGrid({ fabrics, loading, selectedFabricId, onSelectFor
                       : 'border-[var(--border-hairline)]'
                   }`}
                 >
-                  {/* 4:5 Textile Drape Visual + Interactive Torch Test Toggle */}
+                  {/* 4:5 Textile Drape Visual + Light Block Preview Toggle */}
                   <div className="relative aspect-[4/5] w-full bg-[var(--bg-stone-elevated)]">
                     <FabricDrapeVisual media={fabric.media} name={fabric.name} torchActive={torchOn} />
 
@@ -180,18 +161,16 @@ export function CollectionGrid({ fabrics, loading, selectedFabricId, onSelectFor
                       }`}
                     >
                       {torchOn ? <Sun className="w-3.5 h-3.5" /> : <Flashlight className="w-3.5 h-3.5" />}
-                      {torchOn ? 'Daylight View' : 'Torch Blackout Test'}
+                      {torchOn ? 'Normal View' : 'Preview Light Block'}
                     </button>
                   </div>
 
-                  {/* Clean Unboxed Metadata + Serif Title + Pricing */}
+                  {/* Clean Plain-English Metadata + Price */}
                   <div className="p-5">
                     <div className="flex items-center justify-between gap-2 text-xs text-[var(--ink-secondary)]">
-                      <span className="font-mono-code">
-                        {fabric.sku} · {fabric.rollWidthCm}cm {fabric.origin}
-                      </span>
+                      <span>{benefitLine}</span>
                       <span
-                        className={`font-medium tabular-nums inline-flex items-center gap-1 ${
+                        className={`font-medium inline-flex items-center gap-1 ${
                           outOfStock
                             ? 'text-[var(--status-crimson)]'
                             : lowRoll
@@ -199,10 +178,8 @@ export function CollectionGrid({ fabrics, loading, selectedFabricId, onSelectFor
                               : 'text-[var(--cta-emerald)]'
                         }`}
                       >
-                        {lowRoll && <AlertTriangle className="w-3 h-3" />}
-                        {outOfStock
-                          ? 'Depleted'
-                          : `${fabric.totalUnreservedMeters.toFixed(1)}m ready`}
+                        {lowRoll && !outOfStock && <AlertTriangle className="w-3 h-3" />}
+                        {outOfStock ? 'Out of stock' : lowRoll ? 'Low stock' : 'In stock'}
                       </span>
                     </div>
 
@@ -212,7 +189,8 @@ export function CollectionGrid({ fabrics, loading, selectedFabricId, onSelectFor
 
                     <div className="mt-1.5 flex items-baseline justify-between gap-2">
                       <span className="text-base font-bold tabular-nums text-[var(--ink-primary)]">
-                        {formatKes(fabric.retailPriceKes)} <span className="text-xs font-normal text-[var(--ink-muted)]">/ meter</span>
+                        {formatKes(fabric.retailPriceKes)}{' '}
+                        <span className="text-xs font-normal text-[var(--ink-muted)]">/ meter</span>
                       </span>
                       <span className="text-xs text-[var(--ink-muted)] truncate">
                         {fabric.estateTags.slice(0, 2).join(' · ')}
@@ -230,7 +208,7 @@ export function CollectionGrid({ fabrics, loading, selectedFabricId, onSelectFor
                         }`}
                       >
                         {isSelected && <Check className="w-3.5 h-3.5" />}
-                        {isSelected ? 'Loaded in Estimator' : 'Select for Quote'}
+                        {isSelected ? 'Selected' : 'Choose This Curtain'}
                       </button>
                       <button
                         type="button"
@@ -238,7 +216,7 @@ export function CollectionGrid({ fabrics, loading, selectedFabricId, onSelectFor
                         className="py-2.5 px-3 rounded-lg text-xs font-medium border border-[var(--border-strong)] text-[var(--ink-primary)] hover:bg-[var(--bg-stone-elevated)] transition-colors inline-flex items-center gap-1 cursor-pointer"
                       >
                         <Eye className="w-3.5 h-3.5" />
-                        Spec
+                        Details
                       </button>
                     </div>
                   </div>
@@ -345,7 +323,7 @@ export function CollectionGrid({ fabrics, loading, selectedFabricId, onSelectFor
                   }}
                   className="px-5 py-2.5 rounded-lg text-xs font-semibold bg-[var(--cta-emerald)] text-white hover:bg-[var(--cta-emerald-hover)] cursor-pointer"
                 >
-                  Use This Fabric in Estimator
+                  Choose This Curtain
                 </button>
               </div>
             </div>

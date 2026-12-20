@@ -1,8 +1,12 @@
 import { useEffect, useState } from 'react';
 import { AdminCockpit } from './components/admin/AdminCockpit.tsx';
+import { StaffAuthGate } from './components/auth/StaffAuthGate.tsx';
+import { ExecutiveVaultPage } from './components/executive/ExecutiveVaultPage.tsx';
 import { RoomEstimator } from './components/estimator/RoomEstimator.tsx';
 import { FundiWorkbench } from './components/fundi/FundiWorkbench.tsx';
 import { AtelierShell } from './components/layout/AtelierShell.tsx';
+import { ProductionSetupGuidePage } from './components/guide/ProductionSetupGuidePage.tsx';
+import { TermsPrivacyPage } from './components/legal/TermsPrivacyPage.tsx';
 import { StkPushDrawer } from './components/mpesa/StkPushDrawer.tsx';
 import { CollectionGrid, type EnrichedFabric } from './components/storefront/CollectionGrid.tsx';
 import { DayNightHeroSlider } from './components/storefront/DayNightHeroSlider.tsx';
@@ -29,9 +33,11 @@ export default function App() {
   const [utmSource, setUtmSource] = useState<SourceChannel>('direct');
   const [fabrics, setFabrics] = useState<EnrichedFabric[]>([]);
   const [gallery, setGallery] = useState<InstallationGalleryItem[]>([]);
+  const [heroImageUrl, setHeroImageUrl] = useState<string | null>(null);
   const [pricingRules, setPricingRules] = useState<ShopPricingRules>(DEFAULT_RULES);
   const [loadingStore, setLoadingStore] = useState(true);
   const [selectedPkgId, setSelectedPkgId] = useState<string | null>(null);
+  const [undecidedCountSignal, setUndecidedCountSignal] = useState(0);
   const [activeWindowIdx, setActiveWindowIdx] = useState(0);
   const [windows, setWindows] = useState<WindowSpecInput[]>([
     {
@@ -90,6 +96,7 @@ export default function App() {
       .then((d) => {
         if (d.fabrics) setFabrics(d.fabrics);
         if (d.gallery) setGallery(d.gallery);
+        if ('heroImageUrl' in d) setHeroImageUrl(d.heroImageUrl ?? null);
         if (d.shop?.pricingRules) setPricingRules(d.shop.pricingRules);
       })
       .finally(() => setLoadingStore(false));
@@ -175,14 +182,25 @@ export default function App() {
       {route.page === 'home' && (
         <>
           <DayNightHeroSlider
+            heroImageUrl={heroImageUrl ?? undefined}
             onStartEstimator={() =>
               document.getElementById('estimator')?.scrollIntoView({ behavior: 'smooth', block: 'start' })
             }
             onSeeHomes={() =>
               document.getElementById('nairobi-homes')?.scrollIntoView({ behavior: 'smooth', block: 'start' })
             }
+            onBrowseCollection={() =>
+              document.getElementById('collection')?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+            }
+            onSelectPackages={() =>
+              document.getElementById('packages')?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+            }
           />
-          <PackageStrip selectedId={selectedPkgId} onSelectPackage={handleSelectPackage} />
+          <PackageStrip
+            selectedId={selectedPkgId}
+            onSelectPackage={handleSelectPackage}
+            onBookUndecidedCount={() => setUndecidedCountSignal((n) => n + 1)}
+          />
           <CollectionGrid
             fabrics={fabrics}
             loading={loadingStore}
@@ -197,6 +215,7 @@ export default function App() {
             activeWindowIdx={activeWindowIdx}
             setActiveWindowIdx={setActiveWindowIdx}
             utmSource={utmSource}
+            undecidedCountSignal={undecidedCountSignal}
             onOpenStkBooking={(leadData) => {
               setStkData({
                 leadId: leadData.leadId,
@@ -236,24 +255,58 @@ export default function App() {
       {route.page === 'wholesale' && <WholesalePortal onNavigateTrack={(token) => navigate(`/track/${token}`)} />}
 
       {route.page === 'admin' && (
-        <AdminCockpit
-          mode="owner"
-          onNavigateTrack={(token) => navigate(`/track/${token}`)}
-          onCatalogUpdated={refreshStorefront}
-        />
+        <StaffAuthGate
+          title="Owner Cockpit Sign In"
+          subtitle="Sign in with your authorized Google account to manage leads, M-Pesa deposits, real photos, and orders."
+          allowedRoles={['owner', 'staff']}
+        >
+          {({ signOut }) => (
+            <AdminCockpit
+              mode="owner"
+              heroImageUrl={heroImageUrl ?? undefined}
+              gallery={gallery}
+              onSignOut={signOut}
+              onNavigateTrack={(token) => navigate(`/track/${token}`)}
+              onCatalogUpdated={refreshStorefront}
+            />
+          )}
+        </StaffAuthGate>
       )}
 
+      {route.page === 'executive' && <ExecutiveVaultPage onExitHome={() => navigate('/')} />}
+
       {route.page === 'staff' && (
-        <AdminCockpit
-          mode="staff"
-          onNavigateTrack={(token) => navigate(`/track/${token}`)}
-          onCatalogUpdated={refreshStorefront}
-        />
+        <StaffAuthGate
+          title="Salesman SLA Desk"
+          subtitle="Sign in with your authorized staff Google account to claim leads and update orders."
+          allowedRoles={['owner', 'staff']}
+        >
+          {({ signOut }) => (
+            <AdminCockpit
+              mode="staff"
+              heroImageUrl={heroImageUrl ?? undefined}
+              gallery={gallery}
+              onSignOut={signOut}
+              onNavigateTrack={(token) => navigate(`/track/${token}`)}
+              onCatalogUpdated={refreshStorefront}
+            />
+          )}
+        </StaffAuthGate>
       )}
 
       {route.page === 'fundi' && (
-        <FundiWorkbench ticketId={route.ticketId} onNavigate={(to) => navigate(to)} />
+        <StaffAuthGate
+          title="Fundi Floor Workbench"
+          subtitle="Sign in with your team Google account to view QR cut-sheets and upload tailoring proof photos."
+          allowedRoles={['owner', 'staff', 'fundi']}
+        >
+          {() => <FundiWorkbench ticketId={route.ticketId} onNavigate={(to) => navigate(to)} />}
+        </StaffAuthGate>
       )}
+
+      {route.page === 'terms' && <TermsPrivacyPage onBack={() => navigate('/')} />}
+
+      {route.page === 'setup-guide' && <ProductionSetupGuidePage onExitHome={() => navigate('/')} />}
 
       <StkPushDrawer
         open={stkOpen}

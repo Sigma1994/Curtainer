@@ -6,7 +6,10 @@ export type AppRoute =
   | { page: 'track'; token: string }
   | { page: 'wholesale' }
   | { page: 'admin'; initialTab?: 'overview' | 'leads' | 'orders' | 'whatsapp' | 'qa' }
+  | { page: 'executive' }
   | { page: 'staff' }
+  | { page: 'terms' }
+  | { page: 'setup-guide' }
   | { page: 'fundi'; ticketId: string };
 
 export function parsePathname(pathname: string): AppRoute {
@@ -14,7 +17,10 @@ export function parsePathname(pathname: string): AppRoute {
   if (clean === '/') return { page: 'home' };
   if (clean === '/wholesale') return { page: 'wholesale' };
   if (clean === '/admin') return { page: 'admin' };
+  if (clean === '/executive') return { page: 'executive' };
   if (clean === '/staff') return { page: 'staff' };
+  if (clean === '/terms' || clean === '/privacy') return { page: 'terms' };
+  if (clean === '/setup-guide' || clean === '/production-guide') return { page: 'setup-guide' };
   if (clean.startsWith('/track/')) {
     const token = decodeURIComponent(clean.slice('/track/'.length)) || 'kilimani-8821';
     return { page: 'track', token };

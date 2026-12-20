@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
   CheckCircle2,
@@ -6,6 +6,7 @@ import {
   ChevronUp,
   Copy,
   MessageCircle,
+  Minus,
   Plus,
   Ruler,
   Trash2,
@@ -33,13 +34,15 @@ interface RoomEstimatorProps {
     estMinKes: number;
     estMaxKes: number;
   }) => void;
+  /** Incrementing signal triggered when the customer chooses to decide window count during the home visit */
+  undecidedCountSignal?: number;
 }
 
 const WINDOW_PRESETS = [
-  { label: 'Bedroom 180×240cm', widthCm: 180, heightCm: 240 },
-  { label: 'Balcony Sliding 300×260cm', widthCm: 300, heightCm: 260 },
-  { label: 'Dining Window 220×240cm', widthCm: 220, heightCm: 240 },
-  { label: 'Villa Double-Height 350×440cm', widthCm: 350, heightCm: 440 },
+  { label: 'Bedroom window (180 × 240 cm)', widthCm: 180, heightCm: 240 },
+  { label: 'Living balcony door (300 × 260 cm)', widthCm: 300, heightCm: 260 },
+  { label: 'Dining window (220 × 240 cm)', widthCm: 220, heightCm: 240 },
+  { label: 'Tall double-height (350 × 440 cm)', widthCm: 350, heightCm: 440 },
 ];
 
 const FULLNESS_OPTIONS: Array<{
@@ -50,10 +53,10 @@ const FULLNESS_OPTIONS: Array<{
   waves: number;
   amp: number;
 }> = [
-  { val: 1.5, title: 'Tailored Minimal', desc: 'Shallow folds, budget-efficient', waves: 4, amp: 8 },
-  { val: 2.0, title: 'Nairobi Standard', desc: 'Clean uniform architectural waves', waves: 6, amp: 12 },
-  { val: 2.5, title: 'Hotel Luxury Wave', desc: 'Deep lush pleats & shadow depth', popular: true, waves: 8, amp: 16 },
-  { val: 3.0, title: 'Royal Villa Opulence', desc: 'Dense sculptural folds', waves: 10, amp: 20 },
+  { val: 1.5, title: 'Light', desc: 'Simple, budget-friendly folds', waves: 4, amp: 8 },
+  { val: 2.0, title: 'Standard', desc: 'Neat everyday look', waves: 6, amp: 12 },
+  { val: 2.5, title: 'Full', desc: 'Hotel-style deep folds', popular: true, waves: 8, amp: 16 },
+  { val: 3.0, title: 'Extra Full', desc: 'Rich, dramatic folds', waves: 10, amp: 20 },
 ];
 
 function PleatWaveDiagram({ waves, amp, active }: { waves: number; amp: number; active: boolean }) {
@@ -93,11 +96,13 @@ export function RoomEstimator({
   setActiveWindowIdx,
   utmSource,
   onOpenStkBooking,
+  undecidedCountSignal = 0,
 }: RoomEstimatorProps) {
   const [customerName, setCustomerName] = useState('');
   const [customerPhone, setCustomerPhone] = useState('');
   const [estate, setEstate] = useState('Kilimani');
   const [notes, setNotes] = useState('');
+  const [undecidedMode, setUndecidedMode] = useState(false);
   const [showBreakdown, setShowBreakdown] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
@@ -106,6 +111,18 @@ export function RoomEstimator({
     whatsappUrl: string;
     assignedToName: string;
   } | null>(null);
+  const bookingCardRef = useRef<HTMLDivElement>(null);
+  const phoneInputRef = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    if (undecidedCountSignal <= 0) return;
+    setUndecidedMode(true);
+    setNotes((prev) =>
+      prev.trim() ? prev : 'Window count not final — please measure all needed windows on site.'
+    );
+    bookingCardRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    setTimeout(() => phoneInputRef.current?.focus(), 350);
+  }, [undecidedCountSignal]);
 
   const safeIdx = Math.min(activeWindowIdx, Math.max(0, windows.length - 1));
   const activeWin = windows[safeIdx];
@@ -227,26 +244,52 @@ export function RoomEstimator({
   const mainFabrics = fabrics.filter((f) => f.category === 'main_curtain' || f.category === 'blinds');
 
   return (
-    <section id="estimator" className="py-14 lg:py-20 border-b border-[var(--border-hairline)] bg-[var(--bg-linen)]">
+    <section id="estimator" className="py-14 lg:py-20 border-b border-[var(--border-hairline)] bg-[var(--bg-linen)] scroll-mt-16">
       <div className="max-w-7xl mx-auto px-4 sm:px-6 pb-20 lg:pb-0">
         <div className="mb-8">
           <p className="text-xs font-medium tracking-wider uppercase text-[var(--accent-brass-hover)]">
-            Parametric Curtain Math · 280cm & 140cm Rules
+            Step 3 of 3
           </p>
           <h2 className="mt-1 font-serif-editorial text-3xl sm:text-4xl font-semibold text-[var(--ink-primary)]">
-            Interactive Room Builder & Instant Quote
+            Estimate Your Price &amp; Book a Measure
           </h2>
+          <p className="mt-1.5 text-sm text-[var(--ink-secondary)]">
+            Rough window sizes are fine — our team laser-measures every window during your visit.
+          </p>
         </div>
 
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-start">
           {/* LEFT 60%: Step-by-Step Builder */}
           <div className="lg:col-span-7 space-y-6">
-            {/* Step 1: Multi-Window Room Builder */}
+            {/* Step 1: Your Windows */}
             <div className="rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-alabaster)] p-5 sm:p-6">
               <div className="flex flex-wrap items-center justify-between gap-3 mb-4">
-                <h3 className="text-base font-semibold text-[var(--ink-primary)]">
-                  1. Room & Window Dimensions ({windows.length}/20)
-                </h3>
+                <div className="flex items-center gap-3">
+                  <h3 className="text-base font-semibold text-[var(--ink-primary)]">1. Your Windows</h3>
+                  <div className="inline-flex items-center rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-linen)]">
+                    <button
+                      type="button"
+                      onClick={() => removeWindow(windows.length - 1)}
+                      disabled={windows.length <= 1}
+                      aria-label="Decrease window count"
+                      className="p-1.5 text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] disabled:opacity-35 cursor-pointer"
+                    >
+                      <Minus className="w-3.5 h-3.5" />
+                    </button>
+                    <span className="px-2.5 text-xs font-semibold tabular-nums text-[var(--ink-primary)] min-w-[2rem] text-center">
+                      {windows.length}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={addWindow}
+                      disabled={windows.length >= 20}
+                      aria-label="Increase window count"
+                      className="p-1.5 text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] disabled:opacity-35 cursor-pointer"
+                    >
+                      <Plus className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                </div>
                 <div className="flex items-center gap-2">
                   <button
                     type="button"
@@ -303,7 +346,7 @@ export function RoomEstimator({
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                   <div>
                     <label className="block text-xs font-medium text-[var(--ink-secondary)] mb-1">
-                      Room / Window Label
+                      Room Name
                     </label>
                     <input
                       type="text"
@@ -314,7 +357,7 @@ export function RoomEstimator({
                   </div>
                   <div>
                     <label className="block text-xs font-medium text-[var(--ink-secondary)] mb-1">
-                      Quick Nairobi Window Preset
+                      Common Window Size
                     </label>
                     <select
                       value=""
@@ -324,7 +367,7 @@ export function RoomEstimator({
                       }}
                       className="w-full px-3 py-2 text-sm rounded-lg bg-[var(--bg-linen)] border border-[var(--border-hairline)] focus:border-[var(--accent-brass)] focus:outline-none"
                     >
-                      <option value="">Choose preset dimensions...</option>
+                      <option value="">Pick a typical size...</option>
                       {WINDOW_PRESETS.map((p) => (
                         <option key={p.label} value={p.label}>
                           {p.label}
@@ -337,11 +380,11 @@ export function RoomEstimator({
                 {/* Fabric Selector */}
                 <div>
                   <div className="flex items-center justify-between mb-1">
-                    <label className="text-xs font-medium text-[var(--ink-secondary)]">Main Fabric Roll</label>
-                    <span className="font-mono-code text-[11px] text-[var(--accent-brass-hover)]">
+                    <label className="text-xs font-medium text-[var(--ink-secondary)]">Curtain Fabric</label>
+                    <span className="text-[11px] text-[var(--ink-muted)]">
                       {activeWindowCalc?.calculationMode === 'wide_horizontal'
-                        ? `${activeWin.rollWidthCm}cm Wide Horizontal Rule`
-                        : `${activeWin.rollWidthCm}cm Vertical Drop Panels Rule`}
+                        ? 'Extra-wide fabric · fewer seams'
+                        : 'Standard panel width'}
                     </span>
                   </div>
                   <select
@@ -361,7 +404,7 @@ export function RoomEstimator({
                   >
                     {mainFabrics.map((f) => (
                       <option key={f.id} value={f.id}>
-                        {f.sku} — {f.name} ({f.rollWidthCm}cm · {formatKes(f.retailPriceKes)}/m)
+                        {f.name} — {formatKes(f.retailPriceKes)}/m
                       </option>
                     ))}
                   </select>
@@ -371,7 +414,7 @@ export function RoomEstimator({
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-5">
                   <div className="p-3.5 rounded-lg bg-[var(--bg-linen)] border border-[var(--border-hairline)]">
                     <div className="flex items-center justify-between mb-2">
-                      <span className="text-xs font-medium text-[var(--ink-secondary)]">Track Width</span>
+                      <span className="text-xs font-medium text-[var(--ink-secondary)]">Window Width</span>
                       <span className="font-mono-code text-sm font-semibold tabular-nums">
                         {activeWin.widthCm} cm ({(activeWin.widthCm / 100).toFixed(1)}m)
                       </span>
@@ -406,7 +449,7 @@ export function RoomEstimator({
 
                   <div className="p-3.5 rounded-lg bg-[var(--bg-linen)] border border-[var(--border-hairline)]">
                     <div className="flex items-center justify-between mb-2">
-                      <span className="text-xs font-medium text-[var(--ink-secondary)]">Finished Drop Height</span>
+                      <span className="text-xs font-medium text-[var(--ink-secondary)]">Curtain Height</span>
                       <span className="font-mono-code text-sm font-semibold tabular-nums">
                         {activeWin.heightCm} cm ({(activeWin.heightCm / 100).toFixed(1)}m)
                       </span>
@@ -447,22 +490,22 @@ export function RoomEstimator({
                   <AlertCircle className="w-5 h-5 text-[var(--accent-brass-hover)] shrink-0 mt-0.5" />
                   <div className="text-xs leading-relaxed">
                     <p className="font-semibold text-[var(--ink-primary)]">
-                      Double-Height / Multi-Unit Architectural Scope Detected
+                      Tall / Large Project — Custom Quote Recommended
                     </p>
                     <p className="mt-0.5 text-[var(--ink-secondary)]">
-                      {quote.escalationReason}. Estimate switches to Custom Engineering Mode (includes scaffolding & heavy-duty rail specs). Book a site laser survey for locked pricing.
+                      {quote.escalationReason}. Book a free-credited home visit so our team can confirm exact height, rails, and final price.
                     </p>
                   </div>
                 </div>
               )}
             </div>
 
-            {/* Step 2: Visual Pleat Fullness Comparator */}
+            {/* Step 2: Fold Fullness */}
             <div className="rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-alabaster)] p-5 sm:p-6">
               <div className="flex items-baseline justify-between mb-4">
-                <h3 className="text-base font-semibold text-[var(--ink-primary)]">2. Visual Pleat Fullness</h3>
-                <span className="font-mono-code text-xs text-[var(--ink-muted)]">
-                  Active: {activeWin.fullness.toFixed(1)}x ({activeWindowCalc?.mainMeters.toFixed(1)}m fabric)
+                <h3 className="text-base font-semibold text-[var(--ink-primary)]">2. How Full Do You Want the Folds?</h3>
+                <span className="text-xs text-[var(--ink-muted)] tabular-nums">
+                  Uses ~{activeWindowCalc?.mainMeters.toFixed(1)}m fabric
                 </span>
               </div>
 
@@ -497,9 +540,9 @@ export function RoomEstimator({
               </div>
             </div>
 
-            {/* Step 3: Layer Stacker, Pleat Finish & Hardware Architecture */}
+            {/* Step 3: Add-Ons & Hanging Style */}
             <div className="rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-alabaster)] p-5 sm:p-6 space-y-5">
-              <h3 className="text-base font-semibold text-[var(--ink-primary)]">3. Layers, Pleat Heading & Hardware</h3>
+              <h3 className="text-base font-semibold text-[var(--ink-primary)]">3. Add-Ons &amp; Hanging Style</h3>
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <button
@@ -512,9 +555,9 @@ export function RoomEstimator({
                   }`}
                 >
                   <div>
-                    <p className="text-sm font-semibold text-[var(--ink-primary)]">Turkish Sheer Layer</p>
+                    <p className="text-sm font-semibold text-[var(--ink-primary)]">Daytime Sheer Layer</p>
                     <p className="text-xs text-[var(--ink-secondary)] mt-0.5">
-                      Daytime privacy + diffused Nairobi sun (+KES {pricingRules.sheerPricePerM}/m)
+                      Soft daylight with privacy (+KES {pricingRules.sheerPricePerM}/m)
                     </p>
                   </div>
                   <span className="font-mono-code text-xs font-semibold text-[var(--cta-emerald)]">
@@ -532,9 +575,9 @@ export function RoomEstimator({
                   }`}
                 >
                   <div>
-                    <p className="text-sm font-semibold text-[var(--ink-primary)]">Separate Blackout Lining</p>
+                    <p className="text-sm font-semibold text-[var(--ink-primary)]">Extra Blackout Lining</p>
                     <p className="text-xs text-[var(--ink-secondary)] mt-0.5">
-                      Thermal 3-pass backing (+KES {pricingRules.blackoutLiningPerM}/m)
+                      Blocks morning sun &amp; heat (+KES {pricingRules.blackoutLiningPerM}/m)
                     </p>
                   </div>
                   <span className="font-mono-code text-xs font-semibold text-[var(--cta-emerald)]">
@@ -545,12 +588,12 @@ export function RoomEstimator({
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                 <div>
-                  <label className="block text-xs font-medium text-[var(--ink-secondary)] mb-1.5">Pleat Top Style</label>
+                  <label className="block text-xs font-medium text-[var(--ink-secondary)] mb-1.5">Top Style</label>
                   <div className="grid grid-cols-3 gap-1.5">
                     {[
-                      { id: 'eyelet', label: 'Brass Eyelets' },
-                      { id: 'ripple_wave', label: 'Ripple S-Fold' },
-                      { id: 'french_pleat', label: 'French Pleat' },
+                      { id: 'eyelet', label: 'Eyelets' },
+                      { id: 'ripple_wave', label: 'Wave Fold' },
+                      { id: 'french_pleat', label: 'Pinch Pleat' },
                     ].map((st) => (
                       <button
                         key={st.id}
@@ -570,13 +613,13 @@ export function RoomEstimator({
 
                 <div>
                   <label className="block text-xs font-medium text-[var(--ink-secondary)] mb-1.5">
-                    Track / Rod Architecture
+                    Rod or Track
                   </label>
                   <div className="grid grid-cols-3 gap-1.5">
                     {[
                       { id: 'double_rod', label: 'Double Rod' },
                       { id: 'ceiling_track', label: 'Ceiling Track' },
-                      { id: 'motorized_rail', label: 'Wi-Fi Motor' },
+                      { id: 'motorized_rail', label: 'Motorized' },
                     ].map((hw) => (
                       <button
                         key={hw.id}
@@ -597,12 +640,34 @@ export function RoomEstimator({
             </div>
           </div>
 
-          {/* RIGHT 40%: Sticky Architectural Cost Summary & Conversion Card */}
-          <div className="lg:col-span-5 lg:sticky lg:top-24 rounded-xl border border-[var(--border-strong)] bg-[var(--bg-alabaster)] p-6 shadow-[var(--shadow-ambient)]">
+          {/* RIGHT 40%: Sticky Price Summary & Booking Card */}
+          <div
+            ref={bookingCardRef}
+            className={`lg:col-span-5 lg:sticky lg:top-24 rounded-xl border bg-[var(--bg-alabaster)] p-6 shadow-[var(--shadow-ambient)] ${
+              undecidedMode ? 'border-[var(--cta-emerald)] ring-1 ring-[var(--cta-emerald)]' : 'border-[var(--border-strong)]'
+            }`}
+          >
+            {undecidedMode && (
+              <div className="mb-4 rounded-lg bg-[var(--cta-emerald-soft)] border border-[var(--cta-emerald)]/40 px-3.5 py-2.5 flex items-start justify-between gap-3 text-xs">
+                <p className="text-[var(--ink-primary)] leading-snug">
+                  <span className="font-semibold text-[var(--cta-emerald)]">No window count needed.</span>{' '}
+                  Enter your phone below to book a KES 1,000 visit — we bring swatches and measure everything on site.
+                </p>
+                <button
+                  type="button"
+                  onClick={() => setUndecidedMode(false)}
+                  className="text-[var(--ink-muted)] hover:text-[var(--ink-primary)] shrink-0 cursor-pointer"
+                  aria-label="Dismiss note"
+                >
+                  ×
+                </button>
+              </div>
+            )}
+
             <div className="flex items-center justify-between text-xs text-[var(--ink-muted)]">
-              <span>Indicative Tailored Investment</span>
-              <span className="font-mono-code">
-                {windows.length} Window{windows.length > 1 ? 's' : ''} · {quote.totalMainMeters.toFixed(1)}m Main
+              <span>{undecidedMode ? 'Sample Estimate (confirmed on site)' : 'Estimated Total'}</span>
+              <span className="tabular-nums">
+                {windows.length} window{windows.length > 1 ? 's' : ''} · {quote.totalMainMeters.toFixed(1)}m fabric
               </span>
             </div>
 
@@ -620,17 +685,17 @@ export function RoomEstimator({
             </div>
 
             <p className="mt-1 text-xs text-[var(--cta-emerald)] font-medium">
-              Includes tailoring labor & free Nairobi installation · KES 1,000 visit fee 100% credited
+              Includes tailoring &amp; Nairobi fitting · KES 1,000 visit fee 100% credited to your bill
             </p>
 
-            {/* Collapsible Exact Shilling Breakdown */}
+            {/* Collapsible Price Breakdown */}
             <div className="mt-4 border-t border-b border-[var(--border-hairline)] py-3">
               <button
                 type="button"
                 onClick={() => setShowBreakdown((v) => !v)}
                 className="w-full flex items-center justify-between text-xs font-semibold text-[var(--ink-primary)] cursor-pointer"
               >
-                <span>View Exact Shilling Breakdown</span>
+                <span>See price breakdown</span>
                 {showBreakdown ? <ChevronUp className="w-4 h-4" /> : <ChevronDown className="w-4 h-4" />}
               </button>
 
@@ -645,14 +710,12 @@ export function RoomEstimator({
                         <span className="tabular-nums">{formatKes(pw.exactSubtotal)}</span>
                       </div>
                       <div className="flex justify-between text-[var(--ink-secondary)]">
-                        <span>
-                          Main Fabric ({pw.calculationMode === 'wide_horizontal' ? '280cm wide rule' : 'Vertical drop rule'})
-                        </span>
+                        <span>Curtain Fabric</span>
                         <span className="tabular-nums">{formatKes(pw.breakdown.mainFabricCost)}</span>
                       </div>
                       {pw.breakdown.sheerCost > 0 && (
                         <div className="flex justify-between text-[var(--ink-secondary)]">
-                          <span>Turkish Sheer ({pw.sheerMeters}m)</span>
+                          <span>Daytime Sheer ({pw.sheerMeters}m)</span>
                           <span className="tabular-nums">{formatKes(pw.breakdown.sheerCost)}</span>
                         </div>
                       )}
@@ -663,7 +726,7 @@ export function RoomEstimator({
                         </div>
                       )}
                       <div className="flex justify-between text-[var(--ink-secondary)]">
-                        <span>Hardware Rail & Tailoring</span>
+                        <span>Track / Rod &amp; Tailoring</span>
                         <span className="tabular-nums">
                           {formatKes(pw.breakdown.hardwareCost + pw.breakdown.tailoringCost)}
                         </span>
@@ -671,7 +734,7 @@ export function RoomEstimator({
                     </div>
                   ))}
                   <div className="flex justify-between pt-1 font-bold text-[var(--ink-primary)]">
-                    <span>Exact Parametric Total</span>
+                    <span>Estimated Subtotal</span>
                     <span className="tabular-nums">{formatKes(quote.exactTotal)}</span>
                   </div>
                 </div>
@@ -696,6 +759,7 @@ export function RoomEstimator({
                     Safaricom / WhatsApp *
                   </label>
                   <input
+                    ref={phoneInputRef}
                     type="tel"
                     value={customerPhone}
                     onChange={(e) => setCustomerPhone(e.target.value)}
@@ -754,7 +818,7 @@ export function RoomEstimator({
                 className="w-full py-3.5 px-4 rounded-lg text-sm font-semibold bg-[var(--cta-emerald)] text-white hover:bg-[var(--cta-emerald-hover)] transition-colors inline-flex items-center justify-center gap-2 disabled:opacity-60 cursor-pointer"
               >
                 <Ruler className="w-4 h-4" />
-                {submitting ? 'Saving Quote...' : 'Book Measurement & Swatch Visit (KES 1,000)'}
+                {submitting ? 'Saving Quote...' : 'Book KES 1,000 Home Measure'}
               </button>
 
               <button
@@ -764,7 +828,7 @@ export function RoomEstimator({
                 className="w-full py-3 px-4 rounded-lg text-sm font-semibold border border-[var(--cta-emerald)] text-[var(--cta-emerald)] hover:bg-[var(--cta-emerald-soft)] transition-colors inline-flex items-center justify-center gap-2 disabled:opacity-60 cursor-pointer"
               >
                 <MessageCircle className="w-4 h-4" />
-                Send Estimate to WhatsApp
+                Send Quote to WhatsApp
               </button>
             </div>
 
@@ -773,10 +837,10 @@ export function RoomEstimator({
               <div className="mt-4 p-3.5 rounded-lg bg-[var(--cta-emerald-soft)] border border-[var(--cta-emerald)] text-xs space-y-2">
                 <div className="flex items-center gap-1.5 font-semibold text-[var(--cta-emerald)]">
                   <CheckCircle2 className="w-4 h-4" />
-                  Quote {whatsappSaved.leadCode} saved & assigned to {whatsappSaved.assignedToName}
+                  Quote {whatsappSaved.leadCode} saved &amp; assigned to {whatsappSaved.assignedToName}
                 </div>
                 <p className="text-[var(--ink-secondary)]">
-                  Your quote is logged on our official ledger to lock pricing and 15-minute response SLA.
+                  Your price is saved so our team can confirm fabric stock and reply within 15 minutes.
                 </p>
                 <a
                   href={whatsappSaved.whatsappUrl}
@@ -784,7 +848,7 @@ export function RoomEstimator({
                   rel="noopener noreferrer"
                   className="inline-flex items-center gap-1.5 font-semibold text-[var(--cta-emerald)] underline"
                 >
-                  Open Pre-filled Official WhatsApp Chat →
+                  Open WhatsApp Chat →
                 </a>
               </div>
             )}
@@ -792,11 +856,11 @@ export function RoomEstimator({
         </div>
       </div>
 
-      {/* Mobile Sticky Bottom Price Dock (<= 15% mobile viewport height) */}
+      {/* Mobile Sticky Bottom Price Dock */}
       <div className="lg:hidden fixed bottom-0 inset-x-0 z-30 border-t border-[var(--border-strong)] bg-[var(--glass-alabaster)] backdrop-blur-md px-4 py-2.5 flex items-center justify-between gap-3 shadow-[var(--shadow-drawer)]">
         <div>
           <span className="text-[10px] uppercase tracking-wider text-[var(--ink-muted)] block">
-            {windows.length} Win · {quote.totalMainMeters.toFixed(1)}m
+            {windows.length} window{windows.length > 1 ? 's' : ''} estimated
           </span>
           <span className="text-sm font-bold tabular-nums text-[var(--ink-primary)]">
             {formatKes(quote.minEstimateKes)}–{quote.maxEstimateKes.toLocaleString()}
@@ -807,7 +871,7 @@ export function RoomEstimator({
           onClick={handleBookVisit}
           className="px-4 py-2.5 rounded-lg text-xs font-semibold bg-[var(--cta-emerald)] text-white whitespace-nowrap shrink-0 cursor-pointer"
         >
-          Book Visit (KES 1,000)
+          Book Measure
         </button>
       </div>
     </section>

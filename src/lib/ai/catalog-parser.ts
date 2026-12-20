@@ -2,6 +2,7 @@ import { GoogleGenAI } from '@google/genai';
 import { z } from 'zod';
 import { db, SHOP_ID, type AtelierRepository } from '../db/repository.ts';
 import type { Fabric, FabricCategory, InstallationGalleryItem } from '../db/types.ts';
+import { recordAiTelemetry } from '../telemetry.ts';
 
 export const ParsedCatalogSchema = z.object({
   sku: z.string().min(3).max(24),
@@ -307,8 +308,28 @@ async function callGeminiWithTimeout(transcript: string, signal: AbortSignal): P
     signal.addEventListener('abort', () => reject(new DOMException('Aborted', 'AbortError')), { once: true });
   });
 
-  const interaction = await Promise.race([interactionPromise, abortPromise]);
-  return interaction.output_text?.trim() || '';
+  const startedAt = Date.now();
+  try {
+    const interaction = await Promise.race([interactionPromise, abortPromise]);
+    recordAiTelemetry({
+      feature: 'catalog_parser',
+      model: 'gemini-4-hydrogen',
+      latencyMs: Date.now() - startedAt,
+      fallbackUsed: false,
+      ok: true,
+    });
+    return interaction.output_text?.trim() || '';
+  } catch (err) {
+    recordAiTelemetry({
+      feature: 'catalog_parser',
+      model: 'gemini-4-hydrogen',
+      latencyMs: Date.now() - startedAt,
+      fallbackUsed: true,
+      ok: false,
+      errorSummary: (err as Error)?.message,
+    });
+    throw err;
+  }
 }
 
 export async function ingestWhatsAppCatalogMessage(

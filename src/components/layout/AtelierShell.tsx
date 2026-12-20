@@ -36,24 +36,24 @@ export function AtelierShell({ route, navigate, onOpenTradeGate, children }: Ate
           <nav className="hidden md:flex items-center gap-7 text-sm font-medium text-[var(--ink-secondary)]">
             <button
               type="button"
+              onClick={() => navigate('/', 'packages')}
+              className="hover:text-[var(--ink-primary)] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              Packages
+            </button>
+            <button
+              type="button"
               onClick={() => navigate('/', 'collection')}
               className="hover:text-[var(--ink-primary)] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
             >
-              Collection
+              Curtains
             </button>
             <button
               type="button"
               onClick={() => navigate('/', 'estimator')}
               className="hover:text-[var(--ink-primary)] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
             >
-              Estimator
-            </button>
-            <button
-              type="button"
-              onClick={() => navigate('/', 'nairobi-homes')}
-              className="hover:text-[var(--ink-primary)] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-            >
-              Nairobi Homes
+              Get Quote
             </button>
             <button
               type="button"
@@ -143,6 +143,9 @@ export function AtelierShell({ route, navigate, onOpenTradeGate, children }: Ate
               </button>
               <button type="button" onClick={() => navigate('/admin')} className="hover:text-white cursor-pointer">
                 Owner Cockpit
+              </button>
+              <button type="button" onClick={() => navigate('/terms')} className="hover:text-white cursor-pointer">
+                Terms &amp; Privacy
               </button>
             </div>
           </div>

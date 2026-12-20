@@ -306,3 +306,104 @@ export function queryStkStatus(checkoutRequestId: string, repo: AtelierRepositor
     trackingToken: order?.trackingToken,
   };
 }
+
+export async function initiateStkPushAsync(input: InitiateStkInput, repo: AtelierRepository = db) {
+  const { getDarajaConfig, sendDarajaStkPushLive } = await import('./integrations/daraja-client.ts');
+  const config = getDarajaConfig();
+
+  if (config.mode === 'sandbox_mock') {
+    return initiateStkPush(input, repo);
+  }
+
+  const normalizedPhone = normalizeKenyanMpesaPhone(input.phone);
+  if (!Number.isFinite(input.amountKes) || input.amountKes <= 0) {
+    throw new Error('Amount in KES must be greater than zero.');
+  }
+
+  const accountRef = input.orderId ? input.orderId.slice(-10) : input.leadId ? input.leadId.slice(-10) : 'ALNOOR';
+  const liveRes = await sendDarajaStkPushLive({
+    phone: normalizedPhone,
+    amountKes: input.amountKes,
+    accountReference: accountRef,
+    transactionDesc: input.purpose === 'visit_fee' ? 'Home Measure Fee' : 'AlNoor Curtain',
+  });
+
+  const state = repo.getRawState();
+  const tx: MpesaTransaction = {
+    id: `mp-${Date.now()}-${Math.random().toString(36).slice(2, 6).toUpperCase()}`,
+    shopId: SHOP_ID,
+    leadId: input.leadId,
+    orderId: input.orderId,
+    checkoutRequestId: liveRes.checkoutRequestId,
+    merchantRequestId: liveRes.merchantRequestId,
+    phone: normalizedPhone,
+    amountKes: Math.round(input.amountKes),
+    purpose: input.purpose,
+    status: 'pending',
+    rawPayload: {
+      customerName: input.customerName,
+      estate: input.estate,
+      visitDate: input.visitDate,
+      visitSlot: input.visitSlot,
+      liveDaraja: true,
+    },
+    createdAt: new Date().toISOString(),
+  };
+  state.mpesaTransactions.unshift(tx);
+
+  return {
+    checkoutRequestId: liveRes.checkoutRequestId,
+    merchantRequestId: liveRes.merchantRequestId,
+    phone: normalizedPhone,
+    amountKes: tx.amountKes,
+    expiresAt: new Date(Date.now() + 60_000).toISOString(),
+    darajaMode: 'live' as const,
+  };
+}
+
+export async function reconcilePendingStkPayments(repo: AtelierRepository = db) {
+  const { getDarajaConfig, queryDarajaStkLive } = await import('./integrations/daraja-client.ts');
+  const config = getDarajaConfig();
+  const pending = repo.getRawState().mpesaTransactions.filter((t) => t.status === 'pending' && t.checkoutRequestId);
+  const results: Array<{ checkoutRequestId: string; status: string; detail: string }> = [];
+
+  for (const tx of pending) {
+    if (!tx.checkoutRequestId) continue;
+    if (config.mode === 'sandbox_mock') {
+      results.push({ checkoutRequestId: tx.checkoutRequestId, status: 'pending', detail: 'sandbox_mock_skipped' });
+      continue;
+    }
+    try {
+      const q = await queryDarajaStkLive(tx.checkoutRequestId);
+      if (q.resultCode === 0) {
+        await processDarajaCallback(
+          {
+            eventId: `reconcile:${tx.checkoutRequestId}`,
+            checkoutRequestId: tx.checkoutRequestId,
+            resultCode: 0,
+            resultDesc: q.resultDesc,
+          },
+          repo
+        );
+        results.push({ checkoutRequestId: tx.checkoutRequestId, status: 'completed', detail: q.resultDesc });
+      } else if (q.resultCode !== null) {
+        await processDarajaCallback(
+          {
+            eventId: `reconcile:${tx.checkoutRequestId}`,
+            checkoutRequestId: tx.checkoutRequestId,
+            resultCode: q.resultCode,
+            resultDesc: q.resultDesc,
+          },
+          repo
+        );
+        results.push({ checkoutRequestId: tx.checkoutRequestId, status: 'failed', detail: q.resultDesc });
+      } else {
+        results.push({ checkoutRequestId: tx.checkoutRequestId, status: 'pending', detail: q.resultDesc });
+      }
+    } catch (err) {
+      results.push({ checkoutRequestId: tx.checkoutRequestId, status: 'error', detail: (err as Error).message });
+    }
+  }
+  return { mode: config.mode, checked: pending.length, results };
+}
+
