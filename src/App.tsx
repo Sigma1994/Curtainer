@@ -1,22 +1,121 @@
-import { useEffect, useState } from 'react';
-import { AdminCockpit } from './components/admin/AdminCockpit.tsx';
-import { StaffAuthGate } from './components/auth/StaffAuthGate.tsx';
-import { ExecutiveVaultPage } from './components/executive/ExecutiveVaultPage.tsx';
+import { lazy, Suspense, useEffect, useState } from 'react';
 import { RoomEstimator } from './components/estimator/RoomEstimator.tsx';
-import { FundiWorkbench } from './components/fundi/FundiWorkbench.tsx';
 import { AtelierShell } from './components/layout/AtelierShell.tsx';
-import { ProductionSetupGuidePage } from './components/guide/ProductionSetupGuidePage.tsx';
-import { TermsPrivacyPage } from './components/legal/TermsPrivacyPage.tsx';
 import { StkPushDrawer } from './components/mpesa/StkPushDrawer.tsx';
 import { CollectionGrid, type EnrichedFabric } from './components/storefront/CollectionGrid.tsx';
 import { DayNightHeroSlider } from './components/storefront/DayNightHeroSlider.tsx';
 import { NairobiLookbook } from './components/storefront/NairobiLookbook.tsx';
 import { PackageStrip, type ApartmentPackagePreset } from './components/storefront/PackageStrip.tsx';
-import { OrderTrackerPage } from './components/tracker/OrderTrackerPage.tsx';
-import { WholesalePortal } from './components/wholesale/WholesalePortal.tsx';
 import type { ShopPricingRules, WindowSpecInput } from './lib/curtain-math.ts';
 import type { InstallationGalleryItem, InstallationHotspot, MpesaPurpose, SourceChannel } from './lib/db/types.ts';
 import { captureUtmSource, useAtelierRouter } from './lib/router.ts';
+
+const AdminCockpit = lazy(() => import('./components/admin/AdminCockpit.tsx').then((m) => ({ default: m.AdminCockpit })));
+const StaffDeskView = lazy(() => import('./components/staff/StaffDeskView.tsx').then((m) => ({ default: m.StaffDeskView })));
+const StaffAuthGate = lazy(() => import('./components/auth/StaffAuthGate.tsx').then((m) => ({ default: m.StaffAuthGate })));
+const ExecutiveVaultPage = lazy(() =>
+  import('./components/executive/ExecutiveVaultPage.tsx').then((m) => ({ default: m.ExecutiveVaultPage }))
+);
+const FundiWorkbench = lazy(() =>
+  import('./components/fundi/FundiWorkbench.tsx').then((m) => ({ default: m.FundiWorkbench }))
+);
+const OrderTrackerPage = lazy(() =>
+  import('./components/tracker/OrderTrackerPage.tsx').then((m) => ({ default: m.OrderTrackerPage }))
+);
+const WholesalePortal = lazy(() =>
+  import('./components/wholesale/WholesalePortal.tsx').then((m) => ({ default: m.WholesalePortal }))
+);
+const TermsPrivacyPage = lazy(() =>
+  import('./components/legal/TermsPrivacyPage.tsx').then((m) => ({ default: m.TermsPrivacyPage }))
+);
+const ProductionSetupGuidePage = lazy(() =>
+  import('./components/guide/ProductionSetupGuidePage.tsx').then((m) => ({ default: m.ProductionSetupGuidePage }))
+);
+
+interface PublicFeatureFlags {
+  enableDarajaStk: boolean;
+  enableStaffDesk: boolean;
+  enableWholesaleCredit: boolean;
+  enableFundiWorkbench: boolean;
+}
+
+const DEFAULT_PUBLIC_FLAGS: PublicFeatureFlags = {
+  enableDarajaStk: false,
+  enableStaffDesk: false,
+  enableWholesaleCredit: false,
+  enableFundiWorkbench: false,
+};
+
+function ModuleDisabledNotice({ title, message, onBack }: { title: string; message: string; onBack: () => void }) {
+  return (
+    <div className="max-w-lg mx-auto px-4 py-16">
+      <div className="rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-linen)] p-8 text-center space-y-4">
+        <h1 className="font-serif-editorial text-3xl font-semibold text-[var(--ink-primary)]">{title}</h1>
+        <p className="text-sm text-[var(--ink-secondary)] leading-relaxed">{message}</p>
+        <button
+          type="button"
+          onClick={onBack}
+          className="px-5 py-2.5 rounded-lg text-sm font-semibold bg-[var(--ink-primary)] text-[var(--ink-on-dark)] hover:bg-[#2F2A26] cursor-pointer"
+        >
+          Back to Storefront
+        </button>
+      </div>
+    </div>
+  );
+}
+
+function OwnerVaultGate({ onExitHome, children }: { onExitHome: () => void; children: React.ReactNode }) {
+  const [checking, setChecking] = useState(true);
+  const [enabled, setEnabled] = useState(false);
+
+  useEffect(() => {
+    let active = true;
+    import('./lib/firebase.ts')
+      .then(({ authFetch }) => authFetch('/api/admin/overview'))
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        if (!active) return;
+        setEnabled(Boolean(data?.shop?.featureFlags?.enableExecutiveVault));
+      })
+      .catch(() => {
+        if (active) setEnabled(false);
+      })
+      .finally(() => {
+        if (active) setChecking(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  if (checking) {
+    return <RouteSkeleton />;
+  }
+  if (!enabled) {
+    return (
+      <ModuleDisabledNotice
+        title="Module Not Enabled"
+        message="This optional owner module is turned off. You can keep it off for a simpler shop setup or enable Executive Vault in Simple Settings."
+        onBack={onExitHome}
+      />
+    );
+  }
+  return <>{children}</>;
+}
+
+function RouteSkeleton() {
+  return (
+    <div className="max-w-6xl mx-auto px-4 sm:px-6 py-12 space-y-5" aria-busy="true" aria-label="Loading workspace">
+      <div className="h-8 w-56 rounded-lg bg-[var(--bg-linen)] animate-pulse" />
+      <div className="h-28 rounded-xl bg-[var(--bg-linen)] animate-pulse" />
+      <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+        <div className="h-44 rounded-xl bg-[var(--bg-linen)] animate-pulse" />
+        <div className="h-44 rounded-xl bg-[var(--bg-linen)] animate-pulse" />
+        <div className="h-44 rounded-xl bg-[var(--bg-linen)] animate-pulse" />
+      </div>
+    </div>
+  );
+}
 
 const DEFAULT_RULES: ShopPricingRules = {
   sheerPricePerM: 750,
@@ -35,6 +134,9 @@ export default function App() {
   const [gallery, setGallery] = useState<InstallationGalleryItem[]>([]);
   const [heroImageUrl, setHeroImageUrl] = useState<string | null>(null);
   const [pricingRules, setPricingRules] = useState<ShopPricingRules>(DEFAULT_RULES);
+  const [mpesaShortcode, setMpesaShortcode] = useState('522533');
+  const [visitFeeKes, setVisitFeeKes] = useState(1000);
+  const [publicFlags, setPublicFlags] = useState<PublicFeatureFlags>(DEFAULT_PUBLIC_FLAGS);
   const [loadingStore, setLoadingStore] = useState(true);
   const [selectedPkgId, setSelectedPkgId] = useState<string | null>(null);
   const [undecidedCountSignal, setUndecidedCountSignal] = useState(0);
@@ -98,6 +200,16 @@ export default function App() {
         if (d.gallery) setGallery(d.gallery);
         if ('heroImageUrl' in d) setHeroImageUrl(d.heroImageUrl ?? null);
         if (d.shop?.pricingRules) setPricingRules(d.shop.pricingRules);
+        if (d.shop?.mpesaShortcode) setMpesaShortcode(d.shop.mpesaShortcode);
+        if (typeof d.shop?.visitFeeKes === 'number') setVisitFeeKes(d.shop.visitFeeKes);
+        if (d.featureFlags) {
+          setPublicFlags({
+            enableDarajaStk: Boolean(d.featureFlags.enableDarajaStk),
+            enableStaffDesk: Boolean(d.featureFlags.enableStaffDesk),
+            enableWholesaleCredit: Boolean(d.featureFlags.enableWholesaleCredit),
+            enableFundiWorkbench: Boolean(d.featureFlags.enableFundiWorkbench),
+          });
+        }
       })
       .finally(() => setLoadingStore(false));
   };
@@ -108,7 +220,7 @@ export default function App() {
   }, []);
 
   useEffect(() => {
-    if (route.page === 'home') {
+    if (route.page === 'home' || route.page === 'staff' || route.page === 'fundi' || route.page === 'wholesale') {
       refreshStorefront();
     }
   }, [route.page]);
@@ -223,7 +335,7 @@ export default function App() {
                 phone: leadData.phone,
                 customerName: leadData.customerName,
                 estate: leadData.estate,
-                amountKes: 1000,
+                amountKes: visitFeeKes,
                 purpose: 'visit_fee',
               });
               setStkOpen(true);
@@ -233,85 +345,121 @@ export default function App() {
         </>
       )}
 
-      {route.page === 'track' && (
-        <OrderTrackerPage
-          token={route.token}
-          onNavigate={(to) => navigate(to)}
-          onOpenPayBalance={(order, balanceKes) => {
-            setStkData({
-              orderId: order.id,
-              leadCode: order.orderCode,
-              phone: order.customerPhone,
-              customerName: order.customerName,
-              estate: order.estateOrTown,
-              amountKes: balanceKes,
-              purpose: 'balance',
-            });
-            setStkOpen(true);
-          }}
-        />
-      )}
+      <Suspense fallback={<RouteSkeleton />}>
+        {route.page === 'track' && (
+          <OrderTrackerPage
+            token={route.token}
+            onNavigate={(to) => navigate(to)}
+            onOpenPayBalance={(order, balanceKes) => {
+              setStkData({
+                orderId: order.id,
+                leadCode: order.orderCode,
+                phone: order.customerPhone,
+                customerName: order.customerName,
+                estate: order.estateOrTown,
+                amountKes: balanceKes,
+                purpose: 'balance',
+              });
+              setStkOpen(true);
+            }}
+          />
+        )}
 
-      {route.page === 'wholesale' && <WholesalePortal onNavigateTrack={(token) => navigate(`/track/${token}`)} />}
+        {route.page === 'wholesale' && (
+          <WholesalePortal
+            enableWholesaleCredit={publicFlags.enableWholesaleCredit}
+            onNavigateTrack={(token) => navigate(`/track/${token}`)}
+          />
+        )}
 
-      {route.page === 'admin' && (
-        <StaffAuthGate
-          title="Owner Cockpit Sign In"
-          subtitle="Sign in with your authorized Google account to manage leads, M-Pesa deposits, real photos, and orders."
-          allowedRoles={['owner', 'staff']}
-        >
-          {({ signOut }) => (
-            <AdminCockpit
-              mode="owner"
-              heroImageUrl={heroImageUrl ?? undefined}
-              gallery={gallery}
-              onSignOut={signOut}
-              onNavigateTrack={(token) => navigate(`/track/${token}`)}
-              onCatalogUpdated={refreshStorefront}
+        {route.page === 'admin' && (
+          <StaffAuthGate
+            title="Shop Owner Sign In"
+            subtitle="Sign in with the owner Google account to manage orders, fabrics, prices, and shop settings."
+            allowedRoles={['owner']}
+          >
+            {({ signOut }) => (
+              <AdminCockpit
+                heroImageUrl={heroImageUrl ?? undefined}
+                gallery={gallery}
+                onSignOut={signOut}
+                onNavigateTrack={(token) => navigate(`/track/${token}`)}
+                onCatalogUpdated={refreshStorefront}
+              />
+            )}
+          </StaffAuthGate>
+        )}
+
+        {route.page === 'executive' && (
+          <StaffAuthGate
+            title="Executive Vault Sign In"
+            subtitle="Owner Google sign-in is required to access the Executive Vault."
+            allowedRoles={['owner']}
+          >
+            {() => (
+              <OwnerVaultGate onExitHome={() => navigate('/')}>
+                <ExecutiveVaultPage onExitHome={() => navigate('/')} />
+              </OwnerVaultGate>
+            )}
+          </StaffAuthGate>
+        )}
+
+        {route.page === 'staff' && (
+          <StaffAuthGate
+            title="Staff Follow-Up Desk"
+            subtitle="Sign in with an approved staff Google account to follow up customer inquiries."
+            allowedRoles={['owner', 'staff']}
+          >
+            {({ signOut }) => (
+              <StaffDeskView
+                enabled={publicFlags.enableStaffDesk}
+                onSignOut={signOut}
+                onNavigateHome={() => navigate('/')}
+              />
+            )}
+          </StaffAuthGate>
+        )}
+
+        {route.page === 'fundi' &&
+          (!publicFlags.enableFundiWorkbench ? (
+            <ModuleDisabledNotice
+              title="Module Not Enabled"
+              message="The Fundi QR Tailoring workbench is turned off for this shop. Turn it on in Simple Settings when you are ready to track floor tickets."
+              onBack={() => navigate('/')}
             />
-          )}
-        </StaffAuthGate>
-      )}
+          ) : (
+            <StaffAuthGate
+              title="Fundi Floor Workbench"
+              subtitle="Sign in with your team Google account to view QR cut-sheets and upload tailoring proof photos."
+              allowedRoles={['owner', 'staff', 'fundi']}
+            >
+              {() => <FundiWorkbench ticketId={route.ticketId} onNavigate={(to) => navigate(to)} />}
+            </StaffAuthGate>
+          ))}
 
-      {route.page === 'executive' && <ExecutiveVaultPage onExitHome={() => navigate('/')} />}
+        {route.page === 'terms' && <TermsPrivacyPage onBack={() => navigate('/')} />}
 
-      {route.page === 'staff' && (
-        <StaffAuthGate
-          title="Salesman SLA Desk"
-          subtitle="Sign in with your authorized staff Google account to claim leads and update orders."
-          allowedRoles={['owner', 'staff']}
-        >
-          {({ signOut }) => (
-            <AdminCockpit
-              mode="staff"
-              heroImageUrl={heroImageUrl ?? undefined}
-              gallery={gallery}
-              onSignOut={signOut}
-              onNavigateTrack={(token) => navigate(`/track/${token}`)}
-              onCatalogUpdated={refreshStorefront}
-            />
-          )}
-        </StaffAuthGate>
-      )}
-
-      {route.page === 'fundi' && (
-        <StaffAuthGate
-          title="Fundi Floor Workbench"
-          subtitle="Sign in with your team Google account to view QR cut-sheets and upload tailoring proof photos."
-          allowedRoles={['owner', 'staff', 'fundi']}
-        >
-          {() => <FundiWorkbench ticketId={route.ticketId} onNavigate={(to) => navigate(to)} />}
-        </StaffAuthGate>
-      )}
-
-      {route.page === 'terms' && <TermsPrivacyPage onBack={() => navigate('/')} />}
-
-      {route.page === 'setup-guide' && <ProductionSetupGuidePage onExitHome={() => navigate('/')} />}
+        {route.page === 'setup-guide' && (
+          <StaffAuthGate
+            title="Owner Setup Guide"
+            subtitle="Owner Google sign-in is required to view the setup guide."
+            allowedRoles={['owner']}
+          >
+            {() => (
+              <OwnerVaultGate onExitHome={() => navigate('/')}>
+                <ProductionSetupGuidePage onExitHome={() => navigate('/')} />
+              </OwnerVaultGate>
+            )}
+          </StaffAuthGate>
+        )}
+      </Suspense>
 
       <StkPushDrawer
         open={stkOpen}
         onClose={() => setStkOpen(false)}
         onNavigateTrack={(token) => navigate(`/track/${token}`)}
+        enableDarajaStk={publicFlags.enableDarajaStk}
+        mpesaShortcode={mpesaShortcode}
         initialData={stkData}
       />
     </AtelierShell>

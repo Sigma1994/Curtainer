@@ -279,7 +279,7 @@ export function MilestoneProofVisual({
             <line x1="0" y1="145" x2="360" y2="145" stroke="#B8925A" strokeWidth="1.5" strokeDasharray="5 4" />
             <rect x="16" y="16" width="185" height="24" rx="4" fill="#161412" fillOpacity="0.86" />
             <text x="24" y="32" fill="#F7F4EF" fontSize="10" fontFamily="monospace">
-              FUNDI TABLE · PLEAT CHECK
+              FUNDI TABLE, PLEAT CHECK
             </text>
           </g>
         ) : isCutting ? (

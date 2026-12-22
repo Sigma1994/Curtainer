@@ -57,7 +57,7 @@ export function AtelierShell({ route, navigate, onOpenTradeGate, children }: Ate
             </button>
             <button
               type="button"
-              onClick={() => navigate('/track/kilimani-8821')}
+              onClick={() => navigate('/track')}
               className={`hover:text-[var(--ink-primary)] transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                 activePage === 'track' ? 'text-[var(--ink-primary)] underline underline-offset-4' : ''
               }`}
@@ -73,43 +73,11 @@ export function AtelierShell({ route, navigate, onOpenTradeGate, children }: Ate
               onClick={onOpenTradeGate}
               className="px-4 py-2 rounded-lg text-xs font-semibold bg-[var(--ink-primary)] text-[var(--ink-on-dark)] hover:bg-[#2F2A26] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
             >
-              Trade B2B
+              Wholesale
             </button>
           </div>
         </div>
       </header>
-
-      {/* Stakeholder Workspace Switcher Strip (Outside top bar contract for full role auditability) */}
-      <div className="border-b border-[var(--border-hairline)] bg-[var(--bg-linen)] no-print">
-        <div className="max-w-7xl mx-auto px-4 sm:px-6 py-2 flex items-center justify-between gap-4 overflow-x-auto">
-          <span className="text-[11px] font-medium text-[var(--ink-muted)] whitespace-nowrap shrink-0">
-            Eastleigh BBS Mall · Kilimani Showroom · Mombasa Dispatch
-          </span>
-          <div className="flex items-center gap-1.5 shrink-0" role="navigation" aria-label="Workspace Switcher">
-            {[
-              { label: 'Storefront', path: '/', active: activePage === 'home' },
-              { label: 'Client Tracker', path: '/track/kilimani-8821', active: activePage === 'track' },
-              { label: 'B2B Trade', path: '/wholesale', active: activePage === 'wholesale' },
-              { label: 'Owner Cockpit', path: '/admin', active: activePage === 'admin' },
-              { label: 'Salesman Desk', path: '/staff', active: activePage === 'staff' },
-              { label: 'Fundi QR', path: '/fundi/TKT-101', active: activePage === 'fundi' },
-            ].map((item) => (
-              <button
-                key={item.path}
-                type="button"
-                onClick={() => navigate(item.path)}
-                className={`px-2.5 py-1 rounded text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                  item.active
-                    ? 'bg-[var(--ink-primary)] text-[var(--ink-on-dark)]'
-                    : 'text-[var(--ink-secondary)] hover:bg-[var(--bg-stone-elevated)] hover:text-[var(--ink-primary)]'
-                }`}
-              >
-                {item.label}
-              </button>
-            ))}
-          </div>
-        </div>
-      </div>
 
       {/* Main Content */}
       <main className="flex-1">{children}</main>
@@ -118,31 +86,25 @@ export function AtelierShell({ route, navigate, onOpenTradeGate, children }: Ate
       <footer className="bg-[var(--bg-espresso-dark)] text-[var(--ink-on-dark)] border-t border-[var(--border-dark-subtle)] no-print">
         <div className="max-w-7xl mx-auto px-4 sm:px-6 py-12 grid grid-cols-1 md:grid-cols-3 gap-8">
           <div>
-            <p className="font-serif-editorial text-2xl font-semibold">Al-Noor Atelier & Textiles</p>
+            <p className="font-serif-editorial text-2xl font-semibold">Al-Noor Atelier &amp; Textiles</p>
             <p className="mt-2 text-sm text-[var(--ink-on-dark-muted)] max-w-sm leading-relaxed">
               Turkish mill-direct drapery, laser home measurements, M-Pesa receipted deposits, and East African cargo wholesale.
             </p>
           </div>
           <div className="text-sm space-y-1.5 text-[var(--ink-on-dark-muted)]">
-            <p className="font-medium text-[var(--ink-on-dark)]">Showrooms & Trade Desks</p>
-            <p>BBS Mall, 2nd Floor · Eastleigh 1st Ave, Nairobi</p>
+            <p className="font-medium text-[var(--ink-on-dark)]">Showrooms &amp; Dispatch</p>
+            <p>BBS Mall, 2nd Floor, Eastleigh 1st Ave, Nairobi</p>
             <p>Kilimani Chaka Rd Swatch Studio</p>
-            <p className="font-mono-code text-xs pt-1">Paybill 522533 · +254 722 884 100</p>
+            <p className="font-mono-code text-xs pt-1">Paybill 522533 | +254 722 884 100</p>
           </div>
           <div className="text-sm space-y-2">
-            <p className="font-medium text-[var(--ink-on-dark)]">Direct Portals</p>
-            <div className="flex flex-wrap gap-3 text-xs text-[var(--ink-on-dark-muted)]">
-              <button type="button" onClick={() => navigate('/track/kilimani-8821')} className="hover:text-white cursor-pointer">
-                Order #ORD-8821
-              </button>
-              <button type="button" onClick={() => navigate('/track/mombasa-8819')} className="hover:text-white cursor-pointer">
-                Mombasa Waybill #ORD-8819
+            <p className="font-medium text-[var(--ink-on-dark)]">Customer Links</p>
+            <div className="flex flex-wrap gap-4 text-xs text-[var(--ink-on-dark-muted)]">
+              <button type="button" onClick={() => navigate('/track')} className="hover:text-white cursor-pointer">
+                Track Order
               </button>
               <button type="button" onClick={() => navigate('/wholesale')} className="hover:text-white cursor-pointer">
-                B2B Trade Matrix
-              </button>
-              <button type="button" onClick={() => navigate('/admin')} className="hover:text-white cursor-pointer">
-                Owner Cockpit
+                Wholesale
               </button>
               <button type="button" onClick={() => navigate('/terms')} className="hover:text-white cursor-pointer">
                 Terms &amp; Privacy

@@ -207,6 +207,51 @@ export function verifyExecutiveSessionToken(token: string | undefined): boolean 
   }
 }
 
+export function issueDealerSessionToken(dealerId: string): { token: string; expiresAt: string } {
+  const exp = Date.now() + SESSION_TTL_MS;
+  const payload = Buffer.from(
+    JSON.stringify({
+      role: 'b2b_dealer',
+      dealerId,
+      iat: Date.now(),
+      exp,
+      nonce: crypto.randomBytes(12).toString('hex'),
+    })
+  ).toString('base64url');
+  const sig = crypto.createHmac('sha256', getSigningKey()).update(payload).digest('base64url');
+  return {
+    token: `${payload}.${sig}`,
+    expiresAt: new Date(exp).toISOString(),
+  };
+}
+
+export function verifyDealerSessionToken(token: string | undefined): { valid: boolean; dealerId?: string } {
+  if (!token || typeof token !== 'string') return { valid: false };
+  const parts = token.split('.');
+  if (parts.length !== 2) return { valid: false };
+  const [payload, sig] = parts;
+  if (!payload || !sig) return { valid: false };
+  const expectedSig = crypto.createHmac('sha256', getSigningKey()).update(payload).digest('base64url');
+  const sigBuf = Buffer.from(sig);
+  const expBuf = Buffer.from(expectedSig);
+  if (sigBuf.length !== expBuf.length || !crypto.timingSafeEqual(sigBuf, expBuf)) {
+    return { valid: false };
+  }
+  try {
+    const parsed = JSON.parse(Buffer.from(payload, 'base64url').toString('utf8')) as {
+      role?: string;
+      dealerId?: string;
+      exp?: number;
+    };
+    if (parsed.role !== 'b2b_dealer') return { valid: false };
+    if (typeof parsed.dealerId !== 'string' || !parsed.dealerId) return { valid: false };
+    if (typeof parsed.exp !== 'number' || parsed.exp <= Date.now()) return { valid: false };
+    return { valid: true, dealerId: parsed.dealerId };
+  } catch {
+    return { valid: false };
+  }
+}
+
 export function extractBearerToken(req: Request): string | undefined {
   const header = req.headers.authorization;
   if (!header || typeof header !== 'string') return undefined;
@@ -229,4 +274,100 @@ export function getClientRateLimitKey(req: Request): string {
 
 export function resetExecutiveAuthRateLimits() {
   failedAttempts.clear();
+  trackerFailedAttempts.clear();
 }
+
+const TRACKER_TOKEN_TTL_MS = 60 * 60 * 1000; // 1 hour
+const TRACKER_MAX_FAILED_ATTEMPTS = 5;
+const TRACKER_LOCKOUT_WINDOW_MS = 15 * 60 * 1000; // 15 minutes
+const trackerFailedAttempts = new Map<string, { count: number; firstAttemptAt: number }>();
+
+export function issueOrderTrackerToken(trackingToken: string): { token: string; expiresAt: string } {
+  const exp = Date.now() + TRACKER_TOKEN_TTL_MS;
+  const normalized = trackingToken.trim().toLowerCase();
+  const payload = Buffer.from(
+    JSON.stringify({
+      role: 'order_tracker',
+      trackingToken: normalized,
+      iat: Date.now(),
+      exp,
+      nonce: crypto.randomBytes(12).toString('hex'),
+    })
+  ).toString('base64url');
+  const sig = crypto.createHmac('sha256', getSigningKey()).update(payload).digest('base64url');
+  return {
+    token: `${payload}.${sig}`,
+    expiresAt: new Date(exp).toISOString(),
+  };
+}
+
+export function verifyOrderTrackerToken(token: string | undefined, expectedTrackingToken: string): boolean {
+  if (!token || typeof token !== 'string' || !expectedTrackingToken) return false;
+  const parts = token.split('.');
+  if (parts.length !== 2) return false;
+  const [payload, sig] = parts;
+  if (!payload || !sig) return false;
+  const expectedSig = crypto.createHmac('sha256', getSigningKey()).update(payload).digest('base64url');
+  const sigBuf = Buffer.from(sig);
+  const expBuf = Buffer.from(expectedSig);
+  if (sigBuf.length !== expBuf.length || !crypto.timingSafeEqual(sigBuf, expBuf)) {
+    return false;
+  }
+  try {
+    const parsed = JSON.parse(Buffer.from(payload, 'base64url').toString('utf8')) as {
+      role?: string;
+      trackingToken?: string;
+      exp?: number;
+    };
+    if (parsed.role !== 'order_tracker') return false;
+    if (typeof parsed.exp !== 'number' || parsed.exp <= Date.now()) return false;
+    if (typeof parsed.trackingToken !== 'string') return false;
+    return sha256Equal(parsed.trackingToken, expectedTrackingToken.trim().toLowerCase());
+  } catch {
+    return false;
+  }
+}
+
+export function verifyOrderTrackerPhoneLast4(
+  providedLast4: string,
+  actualPhone: string,
+  rateLimitKey: string
+): { ok: true } | { ok: false; status: number; error: string } {
+  const now = Date.now();
+  const attempt = trackerFailedAttempts.get(rateLimitKey);
+  if (attempt) {
+    if (now - attempt.firstAttemptAt > TRACKER_LOCKOUT_WINDOW_MS) {
+      trackerFailedAttempts.delete(rateLimitKey);
+    } else if (attempt.count >= TRACKER_MAX_FAILED_ATTEMPTS) {
+      const minutesLeft = Math.max(1, Math.ceil((TRACKER_LOCKOUT_WINDOW_MS - (now - attempt.firstAttemptAt)) / 60_000));
+      return {
+        ok: false,
+        status: 429,
+        error: `Too many incorrect attempts. Try again in ${minutesLeft} minute(s).`,
+      };
+    }
+  }
+
+  const cleanProvided = String(providedLast4 ?? '').replace(/\D/g, '');
+  if (!/^\d{4}$/.test(cleanProvided)) {
+    return { ok: false, status: 400, error: 'Enter the last 4 digits of your phone number.' };
+  }
+
+  const cleanActual = String(actualPhone ?? '').replace(/\D/g, '');
+  const expectedLast4 = cleanActual.slice(-4);
+  const matched = expectedLast4.length === 4 && sha256Equal(cleanProvided, expectedLast4);
+
+  if (!matched) {
+    const existing = trackerFailedAttempts.get(rateLimitKey);
+    if (!existing || now - existing.firstAttemptAt > TRACKER_LOCKOUT_WINDOW_MS) {
+      trackerFailedAttempts.set(rateLimitKey, { count: 1, firstAttemptAt: now });
+    } else {
+      existing.count += 1;
+    }
+    return { ok: false, status: 401, error: 'Those digits do not match the phone number on this order.' };
+  }
+
+  trackerFailedAttempts.delete(rateLimitKey);
+  return { ok: true };
+}
+

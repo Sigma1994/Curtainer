@@ -12,6 +12,7 @@ export interface WindowSpecInput {
   hardwareType: 'double_rod' | 'ceiling_track' | 'motorized_rail';
   includeSheer: boolean;
   includeBlackoutLining: boolean;
+  sheerRollWidthCm?: 140 | 280 | 300;
 }
 
 export interface ShopPricingRules {
@@ -36,16 +37,27 @@ export function calculateSingleWindow(win: WindowSpecInput, rules: ShopPricingRu
     calculationMode = 'wide_horizontal';
     mainMetersRaw = widthM * win.fullness + 0.30;
   } else {
-    // Narrow 140cm roll OR double-height villa (> 2.75m drop): compute vertical panels
+    // Narrow 140cm roll OR double-height villa (> 2.75m drop): compute vertical panels with epsilon guard
     calculationMode = 'narrow_vertical_drops';
-    const rollWidthM = win.rollWidthCm / 100;
-    const panelsNeeded = Math.ceil((widthM * win.fullness) / rollWidthM);
+    const panelsNeeded = Math.ceil((win.widthCm * win.fullness) / win.rollWidthCm - 1e-9);
     mainMetersRaw = panelsNeeded * (heightM + 0.35); // +35cm top/bottom fold allowance
   }
 
-  // Round up strictly to nearest 0.5m
-  const mainMeters = Math.ceil(mainMetersRaw * 2) / 2;
-  const sheerMeters = win.includeSheer ? Math.ceil((widthM * win.fullness + 0.30) * 2) / 2 : 0;
+  // Round up strictly to nearest 0.5m (with epsilon guard to prevent float overshoot)
+  const mainMeters = Math.ceil(mainMetersRaw * 2 - 1e-9) / 2;
+
+  const sheerRollWidth = win.sheerRollWidthCm ?? 280;
+  let sheerMeters = 0;
+  if (win.includeSheer) {
+    if (sheerRollWidth >= 280 && heightM <= 2.75) {
+      const sheerRaw = widthM * win.fullness + 0.30;
+      sheerMeters = Math.ceil(sheerRaw * 2 - 1e-9) / 2;
+    } else {
+      const sheerPanels = Math.ceil((win.widthCm * win.fullness) / sheerRollWidth - 1e-9);
+      const sheerMetersRaw = sheerPanels * (heightM + 0.35);
+      sheerMeters = Math.ceil(sheerMetersRaw * 2 - 1e-9) / 2;
+    }
+  }
 
   const mainFabricCost = mainMeters * win.retailPriceKes;
   const sheerCost = sheerMeters * rules.sheerPricePerM;

@@ -971,7 +971,8 @@ describe('Al-Noor WhatsApp Admin Feature — 200-Case Comprehensive Suite', () =
         ...FAST_OPTS,
       });
       expect(r.commandType).toBe('MARKETING_ATTRIBUTION');
-      expect(r.replyText).toContain('Verified M-Pesa');
+      expect(r.replyText).toContain('Actual M-Pesa');
+      expect(r.replyText).toContain('Order Book');
     });
     it('128. "TikTok vs Instagram ROI" routes to MARKETING_ATTRIBUTION', async () => {
       const r = await handleWhatsAppAdminMessage({
@@ -1039,13 +1040,14 @@ describe('Al-Noor WhatsApp Admin Feature — 200-Case Comprehensive Suite', () =
       });
       expect(r.commandType).toBe('OWNER_PULSE');
     });
-    it('137. Attribution ranks highest verified M-Pesa channel first', async () => {
+    it('137. Attribution ranks highest actual M-Pesa channel first (never mislabeling B2B credit as M-Pesa)', async () => {
       const r = await handleWhatsAppAdminMessage({
         senderPhone: OWNER,
         text: 'Which marketing channel brings the most money?',
         ...FAST_OPTS,
       });
-      expect(r.replyText).toMatch(/Top Channel by Verified M-Pesa: (Walk-In \/ Direct|TikTok|Google Search|Instagram|WhatsApp Direct)/);
+      expect(r.replyText).toMatch(/Top Channel by Actual M-Pesa: Google Search \(KES 75,000/);
+      expect(r.replyText).toContain('Top Channel by Order Book (incl. RTGS & 14d credit): Walk-In / Direct');
     });
     it('138. Quick replies on OWNER_PULSE suggest SLA sweep & low rolls', async () => {
       const r = await handleWhatsAppAdminMessage({ senderPhone: OWNER, text: 'pulse', ...FAST_OPTS });

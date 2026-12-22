@@ -7,10 +7,21 @@ import type {
   Order,
   OrderItem,
   Shop,
+  ShopFeatureFlags,
   User,
 } from './types.ts';
 
 export const SHOP_ID = '11111111-1111-4111-8111-111111111101';
+
+export const DEFAULT_FEATURE_FLAGS: ShopFeatureFlags = {
+  enableStaffDesk: false,
+  enableStaffLeadLogging: false,
+  enableDarajaStk: false,
+  enableFundiWorkbench: false,
+  enableWholesaleCredit: false,
+  enableWhatsappAdminBot: true,
+  enableExecutiveVault: false,
+};
 
 export function createSeedData(now = new Date()) {
   const iso = (minutesAgo = 0) => new Date(now.getTime() - minutesAgo * 60_000).toISOString();
@@ -32,6 +43,7 @@ export function createSeedData(now = new Date()) {
         motorizedRailPerM: 8500,
         installationBaseKes: 0,
       },
+      featureFlags: { ...DEFAULT_FEATURE_FLAGS },
       createdAt: iso(60 * 24 * 60),
     },
   ];
@@ -760,7 +772,7 @@ export function createSeedData(now = new Date()) {
       leadId: 'lead-1',
       customerName: 'Amina Hassan',
       customerPhone: '254722109876',
-      estateOrTown: 'Kilimani — Chaka Rd Residence',
+      estateOrTown: 'Kilimani, Chaka Rd Residence',
       totalAgreedKes: 51500,
       visitFeeCreditedKes: 1000,
       depositPaidKes: 25000,
@@ -773,21 +785,21 @@ export function createSeedData(now = new Date()) {
           label: 'Laser Measurement Completed',
           url: 'svg://measured-kilimani',
           timestamp: iso(60 * 24),
-          note: 'Technician Hassan verified 300×260cm balcony slider & 180×240cm bedroom.',
+          note: 'Technician Hassan verified 300 x 260 cm balcony slider and 180 x 240 cm bedroom.',
         },
         {
           stage: 'cutting',
           label: 'Roll TRK-104-R02 Cut (Lot LOT-26A)',
           url: 'svg://cutting-table',
           timestamp: iso(60 * 14),
-          note: '6.0m cut cleanly from single dye-lot roll LOT-26A.',
+          note: '6.0 m cut cleanly from single dye-lot roll LOT-26A.',
         },
         {
           stage: 'tailoring',
-          label: 'Ripple Wave Heading — Fundi Juma Table',
+          label: 'Ripple Wave Heading, Fundi Juma Table',
           url: 'svg://tailoring-pleats',
           timestamp: iso(60 * 3),
-          note: 'Double-stitched side hems & weighted lead bottom hem inspected.',
+          note: 'Double-stitched side hems and weighted lead bottom hem inspected.',
         },
       ],
       createdAt: iso(60 * 26),
@@ -801,7 +813,7 @@ export function createSeedData(now = new Date()) {
       dealerUserId: 'u-b2b-2',
       customerName: 'Coast Drapes Ltd (Salim Bakari)',
       customerPhone: '254721998877',
-      estateOrTown: 'Mombasa — Biashara St',
+      estateOrTown: 'Mombasa, Biashara St',
       totalAgreedKes: 186000,
       visitFeeCreditedKes: 0,
       depositPaidKes: 186000,
@@ -811,10 +823,10 @@ export function createSeedData(now = new Date()) {
       milestonePhotos: [
         {
           stage: 'cutting',
-          label: '6 Rolls Bundled & Strapped',
+          label: '6 Rolls Bundled and Strapped',
           url: 'svg://bale-packed',
           timestamp: iso(60 * 16),
-          note: '4x TRK-104 (Lot 26A) + 2x SHR-401 sealed in waterproof canvas.',
+          note: '4 x TRK-104 (Lot 26A) and 2 x SHR-401 sealed in waterproof canvas.',
         },
       ],
       waybillInfo: {
@@ -837,7 +849,7 @@ export function createSeedData(now = new Date()) {
       leadId: 'lead-2',
       customerName: 'Dr. Brian Omondi',
       customerPhone: '254711987654',
-      estateOrTown: 'Karen — Bogani Rd Villa',
+      estateOrTown: 'Karen, Bogani Rd Villa',
       totalAgreedKes: 146000,
       visitFeeCreditedKes: 1000,
       depositPaidKes: 75000,
@@ -847,10 +859,10 @@ export function createSeedData(now = new Date()) {
       milestonePhotos: [
         {
           stage: 'measured',
-          label: 'Scaffolding & Laser Drop Check',
+          label: 'Scaffolding and Laser Drop Check',
           url: 'svg://measured-karen',
           timestamp: iso(60 * 10),
-          note: '380cm ceiling clearance confirmed; heavy-duty ceiling tracks scheduled.',
+          note: '380 cm ceiling clearance confirmed; heavy-duty ceiling tracks scheduled.',
         },
       ],
       createdAt: iso(60 * 18),
@@ -864,7 +876,7 @@ export function createSeedData(now = new Date()) {
       dealerUserId: 'u-b2b-1',
       customerName: 'Horizon Interiors (Farah Warsame)',
       customerPhone: '256772112233',
-      estateOrTown: 'Kampala — Nakasero',
+      estateOrTown: 'Kampala, Nakasero',
       totalAgreedKes: 120000,
       visitFeeCreditedKes: 0,
       depositPaidKes: 0,
@@ -874,7 +886,7 @@ export function createSeedData(now = new Date()) {
       milestonePhotos: [
         {
           stage: 'cutting',
-          label: 'RFQ Confirmed — 4 Rolls Preparing for Kampala Coaches',
+          label: 'RFQ Confirmed: 4 Rolls Preparing for Kampala Coaches',
           url: 'svg://bale-packed',
           timestamp: iso(60 * 4),
           note: 'Billed to 14-Day Credit Ledger (KES 120,000).',

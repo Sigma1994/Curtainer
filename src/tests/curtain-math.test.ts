@@ -131,4 +131,35 @@ describe('Phase 1 — Curtain Math Engine & Seed Integrity', () => {
     expect(db.listOrders().length).toBe(4);
     expect(db.getOrderByToken('kilimani-8821')?.orderCode).toBe('#ORD-8821');
   });
+
+  it('8. IEEE-754 epsilon guard: 210x240cm at 2.0x fullness on 140cm roll yields exactly 3 panels (8.5m, not 4 panels)', () => {
+    const res = calculateSingleWindow(
+      makeWindow({
+        widthCm: 210,
+        heightCm: 240,
+        fullness: 2.0,
+        rollWidthCm: 140,
+        includeSheer: false,
+      }),
+      defaultRules
+    );
+    expect(res.calculationMode).toBe('narrow_vertical_drops');
+    // 3 panels * (2.4 + 0.35) = 8.25 -> 8.5m (previously 4 panels -> 11.0m)
+    expect(res.mainMeters).toBe(8.5);
+  });
+
+  it('9. Double-height villa sheer (350x440cm, 2.5x fullness) computes 4 vertical drops (19.0m sheer)', () => {
+    const res = calculateSingleWindow(
+      makeWindow({
+        widthCm: 350,
+        heightCm: 440,
+        fullness: 2.5,
+        rollWidthCm: 280,
+        includeSheer: true,
+      }),
+      defaultRules
+    );
+    // 4 panels * (4.4 + 0.35) = 19.0m (previously 9.5m horizontal)
+    expect(res.sheerMeters).toBe(19.0);
+  });
 });

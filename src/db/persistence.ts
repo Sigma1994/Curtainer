@@ -1,5 +1,6 @@
 import { count, eq } from 'drizzle-orm';
 import type { AtelierRepository } from '../lib/db/repository.ts';
+import { DEFAULT_FEATURE_FLAGS } from '../lib/db/seed.ts';
 import type {
   DailySummaryConfig,
   DailySummaryDispatchRecord,
@@ -12,6 +13,7 @@ import type {
   Order,
   OrderItem,
   Shop,
+  ShopFeatureFlags,
   User,
 } from '../lib/db/types.ts';
 import { dbSql, isSqlConfigured } from './index.ts';
@@ -99,6 +101,15 @@ export async function ensureHydratedFromSql(repo: AtelierRepository): Promise<vo
       const state = repo.getRawState();
 
       if (shopRows.length > 0) {
+        const flagsRow = settingRows.find((r) => r.key === 'shop_feature_flags');
+        const savedFlags = (flagsRow?.value as Partial<ShopFeatureFlags> | undefined) ?? {};
+        const shopMetaRow = settingRows.find((r) => r.key === 'shop_meta');
+        const shopMeta = (shopMetaRow?.value as { visitFeeKes?: number; adminWhatsappPhones?: string[] } | undefined) ?? {};
+        const mergedFlags: ShopFeatureFlags = {
+          ...DEFAULT_FEATURE_FLAGS,
+          ...savedFlags,
+          enableWhatsappAdminBot: savedFlags.enableWhatsappAdminBot ?? true,
+        };
         state.shops = shopRows.map((s) => {
           const rulesRaw = s.pricingRules as Shop['pricingRules'];
           return {
@@ -106,9 +117,13 @@ export async function ensureHydratedFromSql(repo: AtelierRepository): Promise<vo
             slug: s.slug,
             name: s.name,
             whatsappOfficialNumber: s.whatsappNumber,
+            adminWhatsappPhones: Array.isArray(shopMeta.adminWhatsappPhones)
+              ? shopMeta.adminWhatsappPhones
+              : undefined,
             mpesaShortcode: s.paybill,
-            visitFeeKes: 1000,
+            visitFeeKes: typeof shopMeta.visitFeeKes === 'number' ? shopMeta.visitFeeKes : 1000,
             pricingRules: rulesRaw,
+            featureFlags: { ...mergedFlags },
             createdAt: s.updatedAt.toISOString(),
           };
         });
@@ -134,8 +149,13 @@ export async function ensureHydratedFromSql(repo: AtelierRepository): Promise<vo
 
       if (fabRows.length > 0) {
         state.fabrics = fabRows.map((f) => {
-          const mediaObj = f.media as Fabric['media'] & { _wholesaleTiers?: Fabric['wholesaleTiers']; _isNewArrival?: boolean };
-          const { _wholesaleTiers, _isNewArrival, ...cleanMedia } = mediaObj;
+          const mediaObj = f.media as Fabric['media'] & {
+            _wholesaleTiers?: Fabric['wholesaleTiers'];
+            _isNewArrival?: boolean;
+            _lowStockManual?: boolean;
+            _standardRollMeters?: number;
+          };
+          const { _wholesaleTiers, _isNewArrival, _lowStockManual, _standardRollMeters, ...cleanMedia } = mediaObj;
           return {
             id: f.id,
             shopId: f.shopId,
@@ -153,6 +173,8 @@ export async function ensureHydratedFromSql(repo: AtelierRepository): Promise<vo
             blackoutRating: f.blackoutRating,
             isPublished: f.isPublished,
             isNewArrival: Boolean(_isNewArrival),
+            lowStockManual: typeof _lowStockManual === 'boolean' ? _lowStockManual : undefined,
+            standardRollMeters: typeof _standardRollMeters === 'number' ? _standardRollMeters : undefined,
             estateTags: f.estateTags,
             media: f.uploadedPhotoUrl ? { ...cleanMedia, uploadedPhotoUrl: f.uploadedPhotoUrl } : cleanMedia,
             createdAt: f.createdAt.toISOString(),
@@ -321,6 +343,8 @@ export async function persistFullStateToSql(repo: AtelierRepository): Promise<vo
           ...f.media,
           _wholesaleTiers: f.wholesaleTiers,
           _isNewArrival: f.isNewArrival,
+          _lowStockManual: f.lowStockManual,
+          _standardRollMeters: f.standardRollMeters,
         };
         await tx
           .insert(fabrics)
@@ -526,6 +550,14 @@ export async function persistFullStateToSql(repo: AtelierRepository): Promise<vo
       }
 
       const settingsPairs: Array<{ key: string; value: unknown }> = [
+        { key: 'shop_feature_flags', value: state.shops[0]?.featureFlags ?? DEFAULT_FEATURE_FLAGS },
+        {
+          key: 'shop_meta',
+          value: {
+            visitFeeKes: state.shops[0]?.visitFeeKes ?? 1000,
+            adminWhatsappPhones: state.shops[0]?.adminWhatsappPhones ?? [],
+          },
+        },
         { key: 'daily_summary_config', value: state.dailySummaryConfig },
         { key: 'daily_summary_history', value: state.dailySummaryHistory.slice(0, 60) },
         { key: 'executive_credential', value: state.executiveCredential },

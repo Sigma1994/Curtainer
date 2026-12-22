@@ -1,3 +1,4 @@
+import crypto from 'crypto';
 import { hashPasswordScrypt, verifyPasswordScrypt } from './admin-auth.ts';
 import { db, SHOP_ID, type AtelierRepository } from './db/repository.ts';
 import type { DealerAccessMode, Order, OrderStatus, User, WaybillInfo } from './db/types.ts';
@@ -24,6 +25,26 @@ export function getWholesaleTierForRolls(totalRolls: number): 'tier1_1_4' | 'tie
   return 'tier1_1_4';
 }
 
+export function getFabricDefaultRollMeters(fabricId: string, repo: AtelierRepository = db): {
+  nominalRollMeters: number;
+  effectiveSingleRollMeters: number;
+} {
+  const fabRolls = repo.listRolls(fabricId);
+  if (fabRolls.length === 0) {
+    return { nominalRollMeters: 30, effectiveSingleRollMeters: 30 };
+  }
+  const nominalRollMeters = fabRolls[0].initialMeters || 30;
+  const unreservedRoll = fabRolls.find((r) => r.availableMeters - r.reservedMeters > 0);
+  if (!unreservedRoll) {
+    return { nominalRollMeters, effectiveSingleRollMeters: nominalRollMeters };
+  }
+  const avail = Number((unreservedRoll.availableMeters - unreservedRoll.reservedMeters).toFixed(2));
+  return {
+    nominalRollMeters: unreservedRoll.initialMeters || nominalRollMeters,
+    effectiveSingleRollMeters: Math.min(unreservedRoll.initialMeters || nominalRollMeters, avail),
+  };
+}
+
 export function calculateWholesaleCart(lines: WholesaleCartLine[], repo: AtelierRepository = db) {
   const totalRolls = lines.reduce((sum, l) => sum + Math.max(0, l.rollsCount), 0);
   const tierKey = getWholesaleTierForRolls(totalRolls);
@@ -33,10 +54,38 @@ export function calculateWholesaleCart(lines: WholesaleCartLine[], repo: Atelier
     .map((line) => {
       const fabric = repo.getFabricById(line.fabricId);
       if (!fabric) throw new Error(`Fabric ${line.fabricId} not found`);
-      const metersPerRoll = line.metersPerRoll ?? 30;
-      const totalMeters = line.rollsCount * metersPerRoll;
+
+      let metersPerRoll: number;
+      let totalMeters: number;
+
+      if (typeof line.metersPerRoll === 'number' && line.metersPerRoll > 0) {
+        metersPerRoll = line.metersPerRoll;
+        totalMeters = Number((line.rollsCount * metersPerRoll).toFixed(2));
+      } else {
+        const fabRolls = repo.listRolls(line.fabricId);
+        const unreservedRolls = fabRolls
+          .map((r) => ({
+            initial: r.initialMeters || 30,
+            avail: Number((r.availableMeters - r.reservedMeters).toFixed(2)),
+          }))
+          .filter((r) => r.avail > 0)
+          .sort((a, b) => b.avail - a.avail);
+
+        if (unreservedRolls.length > 0 && line.rollsCount <= unreservedRolls.length) {
+          const picked = unreservedRolls.slice(0, line.rollsCount);
+          totalMeters = Number(
+            picked.reduce((s, r) => s + Math.min(r.initial, r.avail), 0).toFixed(2)
+          );
+          metersPerRoll = Number((totalMeters / line.rollsCount).toFixed(2));
+        } else {
+          const fallbackSize = fabRolls[0]?.initialMeters ?? 30;
+          metersPerRoll = fallbackSize;
+          totalMeters = Number((line.rollsCount * fallbackSize).toFixed(2));
+        }
+      }
+
       const unitRateKes = fabric.wholesaleTiers[tierKey];
-      const lineTotalKes = totalMeters * unitRateKes;
+      const lineTotalKes = Math.round(totalMeters * unitRateKes);
       return {
         fabricId: fabric.id,
         sku: fabric.sku,
@@ -333,11 +382,78 @@ export function setWholesaleDealerPassword(
   return { ok: true, dealer: serializeDealerPublic(dealer, repo) };
 }
 
+const OTP_TTL_MS = 5 * 60 * 1000; // 5 minutes
+const OTP_MAX_ATTEMPTS = 5;
+
+const dealerOtpStore = new Map<string, { code: string; expiresAtMs: number; attempts: number }>();
+
+export function isSandboxOtpAllowed(): boolean {
+  return process.env.NODE_ENV !== 'production' && process.env.AFRICASTALKING_USERNAME !== 'live';
+}
+
+export function issueDealerOtp(phone: string): { normalizedPhone: string; code: string; expiresAt: string } {
+  const normalizedPhone = normalizeEastAfricaPhone(phone);
+  const code = String(crypto.randomInt(100000, 999999));
+  const expiresAtMs = Date.now() + OTP_TTL_MS;
+  dealerOtpStore.set(normalizedPhone, { code, expiresAtMs, attempts: 0 });
+  return {
+    normalizedPhone,
+    code,
+    expiresAt: new Date(expiresAtMs).toISOString(),
+  };
+}
+
+export function resetDealerOtpStore() {
+  dealerOtpStore.clear();
+}
+
+function constantTimeCodeEqual(a: string, b: string): boolean {
+  const da = crypto.createHash('sha256').update(a).digest();
+  const dbHash = crypto.createHash('sha256').update(b).digest();
+  return crypto.timingSafeEqual(da, dbHash);
+}
+
 export function verifyDealerOtp(phone: string, otpCode: string, repo: AtelierRepository = db) {
   const normalized = normalizeEastAfricaPhone(phone);
-  if (otpCode !== '4820' && otpCode !== '1234') {
-    return { ok: false as const, status: 401, message: 'Invalid OTP code. Use sandbox OTP 4820.' };
+  const supplied = String(otpCode ?? '').trim();
+  const sandboxAllowed = isSandboxOtpAllowed();
+  const entry = dealerOtpStore.get(normalized);
+
+  let codeValid = false;
+
+  if (entry) {
+    if (Date.now() > entry.expiresAtMs) {
+      dealerOtpStore.delete(normalized);
+      if (!(sandboxAllowed && (supplied === '4820' || supplied === '1234'))) {
+        return { ok: false as const, status: 401, message: 'OTP code expired. Please request a new SMS code.' };
+      }
+    } else if (entry.attempts >= OTP_MAX_ATTEMPTS) {
+      return { ok: false as const, status: 429, message: 'Too many invalid OTP attempts. Request a new code.' };
+    } else if (constantTimeCodeEqual(supplied, entry.code)) {
+      codeValid = true;
+      dealerOtpStore.delete(normalized);
+    } else if (!(sandboxAllowed && (supplied === '4820' || supplied === '1234'))) {
+      entry.attempts += 1;
+      if (entry.attempts >= OTP_MAX_ATTEMPTS) {
+        return { ok: false as const, status: 429, message: 'Too many invalid OTP attempts. Request a new code.' };
+      }
+      return { ok: false as const, status: 401, message: 'Invalid OTP code.' };
+    }
   }
+
+  if (!codeValid && sandboxAllowed && (supplied === '4820' || supplied === '1234')) {
+    codeValid = true;
+    dealerOtpStore.delete(normalized);
+  }
+
+  if (!codeValid) {
+    return {
+      ok: false as const,
+      status: 401,
+      message: sandboxAllowed ? 'Invalid OTP code. Use sandbox OTP 4820.' : 'Invalid or expired OTP code.',
+    };
+  }
+
   const dealer = repo.listUsers('b2b_dealer').find((u) => u.phone === normalized);
   if (!dealer) {
     return { ok: false as const, status: 401, message: 'Phone not registered on Trade B2B ledger.' };
@@ -408,6 +524,13 @@ export async function submitWholesaleRfq(input: SubmitWholesaleRfqInput, repo: A
     }
 
     if (input.paymentMethod === 'credit_14d') {
+      if (!repo.getShop().featureFlags?.enableWholesaleCredit) {
+        return {
+          ok: false as const,
+          code: 'CREDIT_DISABLED',
+          message: '14-day credit is not enabled for this shop.',
+        };
+      }
       const remainingCredit = dealer.creditLimitKes - dealer.creditUsedKes;
       if (cart.subtotalKes > remainingCredit) {
         return {
@@ -439,12 +562,12 @@ export async function submitWholesaleRfq(input: SubmitWholesaleRfqInput, repo: A
     }
 
     const orderCode = repo.nextOrderCode();
-    const townSlug = (dealer.companyOrTown || 'trade').split('—').pop()?.trim().toLowerCase().replace(/[^a-z0-9]/g, '') || 'b2b';
+    const townSlug = (dealer.companyOrTown || 'trade').split(/[—,]/).pop()?.trim().toLowerCase().replace(/[^a-z0-9]/g, '').slice(0, 12) || 'b2b';
     const order: Order = {
       id: `ord-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
       shopId: SHOP_ID,
       orderCode,
-      trackingToken: `${townSlug}-${orderCode.replace('#ORD-', '')}`,
+      trackingToken: `${townSlug}-${crypto.randomBytes(6).toString('base64url').toLowerCase()}`,
       orderType: 'wholesale',
       dealerUserId: dealer.id,
       customerName: `${dealer.companyOrTown ?? dealer.fullName}`,

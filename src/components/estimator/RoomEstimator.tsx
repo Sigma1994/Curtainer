@@ -837,7 +837,7 @@ export function RoomEstimator({
               <div className="mt-4 p-3.5 rounded-lg bg-[var(--cta-emerald-soft)] border border-[var(--cta-emerald)] text-xs space-y-2">
                 <div className="flex items-center gap-1.5 font-semibold text-[var(--cta-emerald)]">
                   <CheckCircle2 className="w-4 h-4" />
-                  Quote {whatsappSaved.leadCode} saved &amp; assigned to {whatsappSaved.assignedToName}
+                  Quote {whatsappSaved.leadCode} saved. Opening WhatsApp...
                 </div>
                 <p className="text-[var(--ink-secondary)]">
                   Your price is saved so our team can confirm fabric stock and reply within 15 minutes.

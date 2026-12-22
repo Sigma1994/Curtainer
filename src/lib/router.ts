@@ -22,14 +22,14 @@ export function parsePathname(pathname: string): AppRoute {
   if (clean === '/terms' || clean === '/privacy') return { page: 'terms' };
   if (clean === '/setup-guide' || clean === '/production-guide') return { page: 'setup-guide' };
   if (clean.startsWith('/track/')) {
-    const token = decodeURIComponent(clean.slice('/track/'.length)) || 'kilimani-8821';
+    const token = decodeURIComponent(clean.slice('/track/'.length)).trim();
     return { page: 'track', token };
   }
   if (clean.startsWith('/fundi/')) {
     const ticketId = decodeURIComponent(clean.slice('/fundi/'.length)) || 'TKT-101';
     return { page: 'fundi', ticketId };
   }
-  if (clean === '/track') return { page: 'track', token: 'kilimani-8821' };
+  if (clean === '/track') return { page: 'track', token: '' };
   if (clean === '/fundi') return { page: 'fundi', ticketId: 'TKT-101' };
   return { page: 'home' };
 }

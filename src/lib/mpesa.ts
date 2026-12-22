@@ -1,3 +1,4 @@
+import crypto from 'crypto';
 import { db, SHOP_ID, type AtelierRepository } from './db/repository.ts';
 import type { MpesaPurpose, MpesaTransaction, Order } from './db/types.ts';
 import { reserveFabricMetersAtomic } from './inventory.ts';
@@ -234,8 +235,8 @@ async function applyCompletedPaymentEffects(
       order = state.orders.find((o) => o.leadId === lead.id);
       if (!order) {
         const orderCode = repo.nextOrderCode();
-        const estateRaw = (lead.estate || 'Nairobi').toLowerCase().replace(/[^a-z0-9]/g, '');
-        const token = `${estateRaw || 'nairobi'}-${orderCode.replace('#ORD-', '')}`;
+        const estateRaw = (lead.estate || 'Nairobi').toLowerCase().replace(/[^a-z0-9]/g, '').slice(0, 12);
+        const token = `${estateRaw || 'order'}-${crypto.randomBytes(6).toString('base64url').toLowerCase()}`;
         order = {
           id: `ord-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
           shopId: SHOP_ID,

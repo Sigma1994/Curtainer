@@ -292,7 +292,7 @@ export async function runExecutiveInquiry(
   }
 
   const apiKey = process.env.GEMINI_API_KEY?.trim();
-  if (!apiKey) {
+  if (!apiKey || apiKey === 'MY_GEMINI_API_KEY') {
     return {
       ...deterministic,
       engine: 'verified_live_ledger',

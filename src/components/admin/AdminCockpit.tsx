@@ -1,1329 +1,1686 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
-  AlertTriangle,
-  Bot,
   CheckCircle2,
-  Clock,
-  Download,
-  FlaskConical,
-  ImagePlus,
+  ClipboardEdit,
+  ExternalLink,
   LogOut,
-  MessageSquare,
-  RefreshCw,
+  MessageSquareText,
+  Plus,
+  Search,
   Send,
-  ShieldCheck,
+  Trash2,
   Truck,
   X,
 } from 'lucide-react';
-import type { CatalogIngestTrace, UploadedWhatsAppMedia } from '../../lib/ai/catalog-parser.ts';
-import type { AdminBotReply } from '../../lib/ai/whatsapp-admin-router.ts';
 import type {
+  Fabric,
   FabricRoll,
   InstallationGalleryItem,
   Lead,
-  LowStockAlert,
   Order,
-  SlaEscalationLog,
-  User,
+  ShopFeatureFlags,
 } from '../../lib/db/types.ts';
-import { authFetch, logOut } from '../../lib/firebase.ts';
-import type { ChannelAttributionRow } from '../../lib/leads.ts';
+import { authFetch } from '../../lib/firebase.ts';
 import { formatKes } from '../../lib/router.ts';
-import type { EnrichedFabric } from '../storefront/CollectionGrid.tsx';
 import { PhotoUploadControl } from './PhotoUploadControl.tsx';
 
+interface AdminCockpitProps {
+  heroImageUrl?: string;
+  gallery?: InstallationGalleryItem[];
+  onSignOut?: () => void | Promise<void>;
+  onNavigateTrack: (token: string) => void;
+  onCatalogUpdated?: () => void;
+}
+
+type OwnerTab = 'orders' | 'fabrics' | 'settings';
+
+type AdminFabric = Fabric & {
+  rolls?: FabricRoll[];
+  totalAvailableMeters?: number;
+  totalUnreservedMeters?: number;
+};
+
+interface AdminShop {
+  id: string;
+  name: string;
+  mpesaShortcode: string;
+  whatsappOfficialNumber: string;
+  adminWhatsappPhones?: string[];
+  visitFeeKes: number;
+  featureFlags: ShopFeatureFlags;
+}
+
+interface StaffUserRow {
+  id: number;
+  uid: string;
+  email: string;
+  fullName: string;
+  role: 'owner' | 'staff' | 'fundi' | 'pending';
+  isActive: boolean;
+}
+
 interface AdminOverviewData {
+  shop: AdminShop;
   kpis: {
-    todayMpesaKes: number;
-    openPipelineKes: number;
-    slaBreachesCount: number;
+    paidTodayKes: number;
+    openQuotesKes: number;
+    unansweredCount: number;
     lowStockCount: number;
   };
-  attribution: ChannelAttributionRow[];
   leads: Lead[];
   orders: Order[];
-  fabrics: EnrichedFabric[];
+  fabrics: AdminFabric[];
   rolls: FabricRoll[];
-  users: User[];
-  slaLogs: SlaEscalationLog[];
-  lowStockAlerts: LowStockAlert[];
-  outbox: Array<{ id: string; to: string; message: string; channel: string; createdAt: string }>;
-  pulseDigest: {
-    timestampEat: string;
-    totalQuotes: number;
-    pipelineValueKes: number;
-    claimedCount: number;
-    breachedCount: number;
-    mpesaCollectedKes: number;
-    lowRollsCount: number;
-    whatsappDigestText: string;
-  };
 }
 
-interface QaDiagnosticResponse {
-  allPassed: boolean;
-  ranAt: string;
-  checks: Array<{ name: string; category: string; passed: boolean; detail: string; durationMs: number }>;
+const DEFAULT_FLAGS: ShopFeatureFlags = {
+  enableStaffDesk: false,
+  enableStaffLeadLogging: false,
+  enableDarajaStk: false,
+  enableFundiWorkbench: false,
+  enableWholesaleCredit: false,
+  enableWhatsappAdminBot: true,
+  enableExecutiveVault: false,
+};
+
+function formatStatusLabel(status: string): string {
+  switch (status) {
+    case 'new':
+    case 'needs_followup':
+      return 'Needs Reply';
+    case 'called':
+    case 'contacted':
+      return 'Called';
+    case 'booked':
+    case 'visit_booked':
+      return 'Visit Booked';
+    case 'converted':
+      return 'Converted';
+    case 'measured':
+      return 'Measured';
+    case 'cutting':
+      return 'Cutting';
+    case 'tailoring':
+      return 'Tailoring';
+    case 'qc_ready':
+      return 'Ready';
+    case 'dispatched':
+      return 'Dispatched';
+    case 'installed':
+      return 'Installed';
+    case 'cancelled':
+      return 'Cancelled';
+    default:
+      return status.replace(/_/g, ' ');
+  }
 }
-
-const SAMPLE_SWATCH_SVG =
-  'data:image/svg+xml;utf8,' +
-  encodeURIComponent(
-    `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 320"><defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="0"><stop offset="0%" stop-color="#221916"/><stop offset="28%" stop-color="#4A342C"/><stop offset="52%" stop-color="#2A1E1A"/><stop offset="78%" stop-color="#583E35"/><stop offset="100%" stop-color="#211815"/></linearGradient></defs><rect width="400" height="320" fill="url(#g)"/><rect y="0" width="400" height="16" fill="#B8925A"/><text x="24" y="286" fill="#F7F4EF" font-family="sans-serif" font-size="14" opacity="0.85">Sample Pic 1: Turkish Velvet Bolt</text></svg>`
-  );
-
-const SAMPLE_INSTALL_SVG =
-  'data:image/svg+xml;utf8,' +
-  encodeURIComponent(
-    `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 480 360"><rect width="480" height="360" fill="#F2EDE3"/><rect x="40" y="36" width="400" height="230" fill="#DFECF5" stroke="#B8925A" stroke-width="4"/><rect x="40" y="36" width="96" height="250" fill="#3B2922"/><rect x="344" y="36" width="96" height="250" fill="#3B2922"/><rect x="136" y="36" width="208" height="230" fill="#FAF8F5" fill-opacity="0.45"/><rect y="286" width="480" height="74" fill="#DDD2C0"/><text x="24" y="332" fill="#1C1917" font-family="sans-serif" font-size="14">Sample Pic 2: Kilimani Client Installation</text></svg>`
-  );
-
-const SAMPLE_VELVET_MEDIA: UploadedWhatsAppMedia[] = [
-  { name: 'turkish_velvet_swatch.svg', dataUrl: SAMPLE_SWATCH_SVG, roleHint: 'product' },
-  { name: 'kilimani_install_example.svg', dataUrl: SAMPLE_INSTALL_SVG, roleHint: 'installation' },
-];
-
-const BOT_PRESETS: Array<{
-  label: string;
-  fault: 'none' | 'timeout' | 'malformed_json';
-  text: string;
-  images?: UploadedWhatsAppMedia[];
-}> = [
-  {
-    label: '1800metres + 2 Pics (Exact)',
-    fault: 'none',
-    text: 'Turkish velvet curtains 1800metres new stock, installation example pics are above',
-    images: SAMPLE_VELVET_MEDIA,
-  },
-  {
-    label: 'Conversational: Change Prices',
-    fault: 'none',
-    text: 'I want to change prices of some curtains',
-  },
-  {
-    label: 'Conversational: Velvet Stock?',
-    fault: 'none',
-    text: 'How many meters of velvet curtains do we have left?',
-  },
-  {
-    label: 'Conversational: M-Pesa Today?',
-    fault: 'none',
-    text: 'How much M-Pesa did we make today?',
-  },
-  {
-    label: 'Conversational: Waybill Dispatch',
-    fault: 'none',
-    text: 'Which orders need cargo dispatch?',
-  },
-  {
-    label: 'Variation: @ 1800/m + 2 Pics',
-    fault: 'none',
-    text: 'Turkish velvet curtains 60 rolls @ 1800/m new stock, installation example pics are above',
-    images: SAMPLE_VELVET_MEDIA,
-  },
-  {
-    label: 'Swahili / Sheng Voice Note',
-    fault: 'none',
-    text: 'Hii ni Turkish velvet olive TRK-209, retail elfu mbili, wholesale 1100, rolls thelathini, blackout 100%',
-  },
-  {
-    label: '4s AI Timeout Fallback',
-    fault: 'timeout',
-    text: 'I want to adjust prices on some velvet fabrics',
-  },
-];
 
 export function AdminCockpit({
-  mode = 'owner',
   heroImageUrl,
   gallery = [],
   onSignOut,
   onNavigateTrack,
   onCatalogUpdated,
-}: {
-  mode?: 'owner' | 'staff';
-  heroImageUrl?: string;
-  gallery?: InstallationGalleryItem[];
-  onSignOut?: () => Promise<void>;
-  onNavigateTrack: (token: string) => void;
-  onCatalogUpdated?: () => void;
-}) {
+}: AdminCockpitProps) {
+  const [tab, setTab] = useState<OwnerTab>('orders');
   const [data, setData] = useState<AdminOverviewData | null>(null);
-  const [tab, setTab] = useState<'overview' | 'leads' | 'orders' | 'whatsapp' | 'qa'>(
-    mode === 'staff' ? 'leads' : 'overview'
-  );
-  const [showPulseModal, setShowPulseModal] = useState(false);
+  const [staffList, setStaffList] = useState<StaffUserRow[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [toast, setToast] = useState<{ kind: 'ok' | 'err'; text: string } | null>(null);
 
-  // WhatsApp Admin Bot Simulator State
-  const [senderPhone, setSenderPhone] = useState('+254722884100');
-  const [botText, setBotText] = useState(BOT_PRESETS[0].text);
-  const [botImages, setBotImages] = useState<UploadedWhatsAppMedia[]>(SAMPLE_VELVET_MEDIA);
-  const [botFault, setBotFault] = useState<'none' | 'timeout' | 'malformed_json'>('none');
-  const [botReply, setBotReply] = useState<AdminBotReply | null>(null);
-  const [botTrace, setBotTrace] = useState<CatalogIngestTrace | null>(null);
-  const [pendingDraft, setPendingDraft] = useState<{ text: string; images: UploadedWhatsAppMedia[] } | null>(null);
-  const [chatHistory, setChatHistory] = useState<
-    Array<{ id: string; sender: 'admin' | 'bot'; text: string; meta?: string }>
-  >([]);
-  const [followUpInput, setFollowUpInput] = useState('');
-  const [botLoading, setBotLoading] = useState(false);
-  const [editPriceInput, setEditPriceInput] = useState('');
+  // Orders & Quotes filters and modals
+  const [searchQuery, setSearchQuery] = useState('');
+  const [payingOrder, setPayingOrder] = useState<Order | null>(null);
+  const [payAmount, setPayAmount] = useState('');
+  const [payMethod, setPayMethod] = useState<'mpesa' | 'cash' | 'rtgs'>('mpesa');
+  const [payReceipt, setPayReceipt] = useState('');
+  const [payBusy, setPayBusy] = useState(false);
 
-  // Waybill & Price Override Form State
-  const [selectedOrderId, setSelectedOrderId] = useState<string>('');
-  const [busCompany, setBusCompany] = useState('Tahmeed Coach Cargo');
-  const [destination, setDestination] = useState('Mombasa CBD');
-  const [plateNumber, setPlateNumber] = useState('KDM 482Q');
-  const [driverPhone, setDriverPhone] = useState('0722654321');
-  const [waybillCode, setWaybillCode] = useState('THM-NBO-99104');
-  const [overrideTotal, setOverrideTotal] = useState('');
-  const [actionToast, setActionToast] = useState<string | null>(null);
+  const [waybillOrder, setWaybillOrder] = useState<Order | null>(null);
+  const [wbCompany, setWbCompany] = useState('Tahmeed Coach');
+  const [wbDestination, setWbDestination] = useState('');
+  const [wbPlate, setWbPlate] = useState('');
+  const [wbDriverPhone, setWbDriverPhone] = useState('');
+  const [wbCode, setWbCode] = useState('');
+  const [wbBusy, setWbBusy] = useState(false);
 
-  // QA Diagnostics
-  const [qaResult, setQaResult] = useState<QaDiagnosticResponse | null>(null);
-  const [qaRunning, setQaRunning] = useState(false);
+  // Quick Admin Command (Paste WhatsApp Update)
+  const [quickCmd, setQuickCmd] = useState('');
+  const [quickCmdBusy, setQuickCmdBusy] = useState(false);
+  const [quickCmdReply, setQuickCmdReply] = useState<string | null>(null);
 
-  // Photo selector state
-  const [selectedFabricPhotoId, setSelectedFabricPhotoId] = useState<string>('');
-  const [selectedGalleryPhotoId, setSelectedGalleryPhotoId] = useState<string>('');
+  // Convert Quote (#QT-XXXX) -> Order modal
+  const [convertingLead, setConvertingLead] = useState<Lead | null>(null);
+  const [convDeposit, setConvDeposit] = useState('');
+  const [convTotal, setConvTotal] = useState('');
+  const [convMethod, setConvMethod] = useState<'mpesa' | 'cash' | 'rtgs'>('mpesa');
+  const [convReceipt, setConvReceipt] = useState('');
+  const [convBusy, setConvBusy] = useState(false);
 
-  const loadData = useCallback(async () => {
-    const res = await authFetch('/api/admin/overview');
-    if (!res.ok) return;
-    const json = await res.json();
-    setData(json);
-    if (!selectedOrderId && json.orders?.length > 0) {
-      setSelectedOrderId(json.orders[0].id);
-    }
-    if (!selectedFabricPhotoId && json.fabrics?.length > 0) {
-      setSelectedFabricPhotoId(json.fabrics[0].id);
-    }
-  }, [selectedOrderId, selectedFabricPhotoId]);
+  // Update Order Details modal (Measured Sizes, Stage, Delivery Note, Finished Photo)
+  const [editingOrder, setEditingOrder] = useState<Order | null>(null);
+  const [editStatus, setEditStatus] = useState<Order['status']>('measured');
+  const [editMeasures, setEditMeasures] = useState('');
+  const [editDeliveryNote, setEditDeliveryNote] = useState('');
+  const [editPhotoUrl, setEditPhotoUrl] = useState('');
+  const [editBusy, setEditBusy] = useState(false);
 
-  useEffect(() => {
-    loadData();
-  }, [loadData]);
+  // Fabrics & Prices state
+  const [fabricDrafts, setFabricDrafts] = useState<
+    Record<string, { retailPriceKes: string; wholesalePriceKes: string; rollLengthM: string }>
+  >({});
+  const [savingFabricId, setSavingFabricId] = useState<string | null>(null);
+  const [addOpen, setAddOpen] = useState(false);
+  const [newName, setNewName] = useState('');
+  const [newSku, setNewSku] = useState('');
+  const [newCategory, setNewCategory] = useState<'main_curtain' | 'sheer' | 'blackout_lining' | 'blinds'>('main_curtain');
+  const [newRollWidth, setNewRollWidth] = useState<'140' | '280' | '300'>('280');
+  const [newRetail, setNewRetail] = useState('1850');
+  const [newWholesale, setNewWholesale] = useState('1150');
+  const [newRollLength, setNewRollLength] = useState('30');
+  const [newRollCount, setNewRollCount] = useState('8');
+  const [newBusy, setNewBusy] = useState(false);
 
-  const notify = (msg: string) => {
-    setActionToast(msg);
-    setTimeout(() => setActionToast(null), 3500);
+  // Simple Settings state
+  const [shopName, setShopName] = useState('');
+  const [shortCode, setShortCode] = useState('');
+  const [whatsappNum, setWhatsappNum] = useState('');
+  const [adminWhatsappInput, setAdminWhatsappInput] = useState('');
+  const [visitFeeInput, setVisitFeeInput] = useState('1000');
+  const [flags, setFlags] = useState<ShopFeatureFlags>(DEFAULT_FLAGS);
+  const [savingSettings, setSavingSettings] = useState(false);
+  const [inviteEmail, setInviteEmail] = useState('');
+  const [inviteName, setInviteName] = useState('');
+  const [inviteRole, setInviteRole] = useState<'staff' | 'owner' | 'fundi'>('staff');
+  const [inviteBusy, setInviteBusy] = useState(false);
+
+  const notify = (kind: 'ok' | 'err', text: string) => {
+    setToast({ kind, text });
+    window.setTimeout(() => {
+      setToast((prev) => (prev?.text === text ? null : prev));
+    }, 4500);
   };
 
-  const triggerSlaSweep = async () => {
-    const res = await authFetch('/api/leads/sla-sweep', {
-      method: 'POST',
-      body: JSON.stringify({ forceBusinessHours: true }),
-    });
-    const d = await res.json();
-    notify(`15-Min SLA Sweep completed: ${d.escalatedCount} lead(s) auto-reassigned.`);
-    await loadData();
-  };
-
-  const downloadBackup = async () => {
+  const loadAll = useCallback(async () => {
     try {
-      const res = await authFetch('/api/admin/backup-export');
-      if (!res.ok) {
-        const err = await res.json().catch(() => ({}));
-        notify(err.error || 'Owner role required to download backup.');
+      const [ovRes, stRes] = await Promise.all([
+        authFetch('/api/admin/overview'),
+        authFetch('/api/admin/staff'),
+      ]);
+      if (!ovRes.ok) {
+        const err = await ovRes.json().catch(() => ({}));
+        notify('err', err.error || 'Could not load shop dashboard.');
         return;
       }
-      const blob = await res.blob();
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = `alnoor-backup-${new Date().toISOString().slice(0, 10)}.json`;
-      a.click();
-      URL.revokeObjectURL(url);
-      notify('JSON backup downloaded.');
-    } catch {
-      notify('Could not export backup.');
+      const ov = (await ovRes.json()) as AdminOverviewData;
+      setData(ov);
+      setShopName(ov.shop.name);
+      setShortCode(ov.shop.mpesaShortcode);
+      setWhatsappNum(ov.shop.whatsappOfficialNumber);
+      setAdminWhatsappInput((ov.shop.adminWhatsappPhones ?? []).join(', '));
+      setVisitFeeInput(String(ov.shop.visitFeeKes ?? 1000));
+      setFlags({ ...DEFAULT_FLAGS, ...ov.shop.featureFlags });
+
+      const drafts: Record<string, { retailPriceKes: string; wholesalePriceKes: string; rollLengthM: string }> = {};
+      for (const f of ov.fabrics) {
+        const rollLen = f.rolls?.[0]?.initialMeters ?? 30;
+        drafts[f.id] = {
+          retailPriceKes: String(f.retailPriceKes),
+          wholesalePriceKes: String(f.wholesaleTiers.tier1_1_4),
+          rollLengthM: String(rollLen),
+        };
+      }
+      setFabricDrafts(drafts);
+
+      if (stRes.ok) {
+        const stJson = await stRes.json();
+        setStaffList(Array.isArray(stJson.staff) ? stJson.staff : []);
+      }
+    } catch (err) {
+      notify('err', (err as Error).message || 'Network error.');
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    loadAll();
+  }, [loadAll]);
+
+  const filteredOrders = useMemo(() => {
+    if (!data) return [];
+    const q = searchQuery.trim().toLowerCase();
+    if (!q) return data.orders;
+    return data.orders.filter((o) =>
+      `${o.orderCode} ${o.customerName} ${o.customerPhone} ${o.estateOrTown}`.toLowerCase().includes(q)
+    );
+  }, [data, searchQuery]);
+
+  const filteredLeads = useMemo(() => {
+    if (!data) return [];
+    const q = searchQuery.trim().toLowerCase();
+    if (!q) return data.leads;
+    return data.leads.filter((l) =>
+      `${l.leadCode} ${l.customerName ?? ''} ${l.customerPhone} ${l.estate ?? ''}`.toLowerCase().includes(q)
+    );
+  }, [data, searchQuery]);
+
+  const handleMarkPaid = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!payingOrder) return;
+    setPayBusy(true);
+    try {
+      const res = await authFetch(`/api/orders/${payingOrder.id}/mark-paid`, {
+        method: 'POST',
+        body: JSON.stringify({
+          amountKes: Number(payAmount),
+          method: payMethod,
+          receiptRef: payReceipt.trim(),
+        }),
+      });
+      const json = await res.json();
+      if (!res.ok) {
+        notify('err', json.error || 'Could not record payment.');
+        return;
+      }
+      notify('ok', `Payment recorded for ${payingOrder.orderCode}.`);
+      setPayingOrder(null);
+      setPayAmount('');
+      setPayReceipt('');
+      await loadAll();
+    } finally {
+      setPayBusy(false);
     }
   };
 
-  const handlePhotoFiles = async (files: FileList | null) => {
-    if (!files || files.length === 0) return;
-    const loaded = await Promise.all(
-      Array.from(files).map(
-        (file, idx) =>
-          new Promise<UploadedWhatsAppMedia>((resolve) => {
-            const reader = new FileReader();
-            reader.onload = () => {
-              resolve({
-                name: file.name,
-                dataUrl: typeof reader.result === 'string' ? reader.result : undefined,
-                roleHint: botImages.length + idx === 0 ? 'product' : 'installation',
-              });
-            };
-            reader.readAsDataURL(file);
-          })
-      )
-    );
-    setBotImages((prev) => [...prev, ...loaded]);
+  const handleSaveWaybill = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!waybillOrder) return;
+    setWbBusy(true);
+    try {
+      const res = await authFetch('/api/orders/waybill', {
+        method: 'POST',
+        body: JSON.stringify({
+          orderId: waybillOrder.id,
+          busCompany: wbCompany.trim(),
+          destination: wbDestination.trim() || waybillOrder.estateOrTown,
+          plateNumber: wbPlate.trim(),
+          driverPhone: wbDriverPhone.trim(),
+          waybillCode: wbCode.trim() || `WB-${waybillOrder.orderCode.replace(/[^0-9]/g, '')}`,
+        }),
+      });
+      const json = await res.json();
+      if (!res.ok) {
+        notify('err', json.error || 'Could not save delivery note.');
+        return;
+      }
+      notify('ok', `Delivery note saved for ${waybillOrder.orderCode}.`);
+      setWaybillOrder(null);
+      setWbPlate('');
+      setWbDriverPhone('');
+      setWbCode('');
+      await loadAll();
+    } finally {
+      setWbBusy(false);
+    }
   };
 
-  const runBotCommand = async (overrideText?: string, resetThread = false) => {
-    const textToSend = (overrideText ?? botText).trim();
-    if (!textToSend) return;
-    const isFollowUp = Boolean(overrideText);
-    const isPriceCompletion = Boolean(overrideText && pendingDraft);
-    const activeImages = isPriceCompletion ? pendingDraft!.images : isFollowUp ? [] : botImages;
-
-    setBotLoading(true);
+  const handleQuickAdminCommand = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const text = quickCmd.trim();
+    if (!text) return;
+    setQuickCmdBusy(true);
+    setQuickCmdReply(null);
     try {
       const res = await authFetch('/api/whatsapp/admin-command', {
         method: 'POST',
+        body: JSON.stringify({ text }),
+      });
+      const json = await res.json();
+      if (!res.ok) {
+        notify('err', json.error || 'Could not run command.');
+        return;
+      }
+      setQuickCmdReply(json.replyText || 'Done.');
+      setQuickCmd('');
+      onCatalogUpdated?.();
+      await loadAll();
+    } finally {
+      setQuickCmdBusy(false);
+    }
+  };
+
+  const handleConvertLead = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!convertingLead) return;
+    setConvBusy(true);
+    try {
+      const res = await authFetch('/api/orders/manual-convert', {
+        method: 'POST',
         body: JSON.stringify({
-          senderPhone,
-          text: textToSend,
-          images: activeImages,
-          simulateFault: botFault,
-          pendingDraftText: isPriceCompletion ? pendingDraft!.text : undefined,
+          leadId: convertingLead.id,
+          depositPaidKes: Number(convDeposit || 0),
+          totalAgreedKes: convTotal ? Number(convTotal) : undefined,
+          paymentMethod: convMethod,
+          receiptRef: convReceipt.trim(),
         }),
       });
-      const reply: AdminBotReply = await res.json();
-      setBotReply(reply);
-      setBotTrace(reply.catalogTrace ?? null);
-
-      const userTurn = {
-        id: `u-${Date.now()}`,
-        sender: 'admin' as const,
-        text: activeImages.length > 0 ? `${textToSend} [${activeImages.length} photo(s)]` : textToSend,
-      };
-      const botTurn = {
-        id: `b-${Date.now() + 1}`,
-        sender: 'bot' as const,
-        text: reply.replyText,
-        meta: `${reply.commandType} · ${reply.intentStage} (${Math.round(reply.intentConfidence * 100)}%)`,
-      };
-      setChatHistory((prev) => (resetThread ? [userTurn, botTurn] : [...prev.slice(-6), userTurn, botTurn]));
-      if (isFollowUp) setFollowUpInput('');
-
-      if (reply.catalogTrace?.whatsappConfirmationCard.statusLabel === 'BLOCKED_MISSING_PRICE') {
-        setPendingDraft({ text: textToSend, images: activeImages });
-        setEditPriceInput('1850');
-      } else {
-        setPendingDraft(null);
-        if (reply.catalogTrace?.parsed?.retailPriceKes) {
-          setEditPriceInput(String(reply.catalogTrace.parsed.retailPriceKes));
-        }
+      const json = await res.json();
+      if (!res.ok) {
+        notify('err', json.error || 'Could not create order.');
+        return;
       }
-      await loadData();
-      onCatalogUpdated?.();
+      notify('ok', `${convertingLead.leadCode} converted to ${json.order.orderCode}.`);
+      setConvertingLead(null);
+      setConvDeposit('');
+      setConvTotal('');
+      setConvReceipt('');
+      await loadAll();
     } finally {
-      setBotLoading(false);
+      setConvBusy(false);
     }
   };
 
-  const publishDraft = async (fabricId: string) => {
-    await authFetch(`/api/fabrics/${fabricId}/publish`, {
-      method: 'POST',
-      body: JSON.stringify({ retailPriceKes: editPriceInput ? Number(editPriceInput) : undefined }),
-    });
-    notify('Draft confirmed and published live to customer storefront!');
-    await loadData();
-    onCatalogUpdated?.();
-  };
-
-  const runQaDiagnostics = async () => {
-    setQaRunning(true);
+  const handleSaveOrderDetails = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editingOrder) return;
+    setEditBusy(true);
     try {
-      const res = await authFetch('/api/admin/qa-diagnostics', { method: 'POST' });
-      const d = await res.json();
-      setQaResult(d);
+      const res = await authFetch(`/api/orders/${editingOrder.id}/details`, {
+        method: 'PATCH',
+        body: JSON.stringify({
+          status: editStatus,
+          measuredSummary: editMeasures.trim(),
+          deliveryNote: editDeliveryNote.trim(),
+          photoUrl: editPhotoUrl.trim() || undefined,
+        }),
+      });
+      const json = await res.json();
+      if (!res.ok) {
+        notify('err', json.error || 'Could not update order.');
+        return;
+      }
+      notify('ok', `${editingOrder.orderCode} updated.`);
+      setEditingOrder(null);
+      setEditPhotoUrl('');
+      await loadAll();
     } finally {
-      setQaRunning(false);
+      setEditBusy(false);
     }
   };
 
-  if (!data) {
+  const handleSaveFabric = async (fabric: AdminFabric) => {
+    const draft = fabricDrafts[fabric.id];
+    if (!draft) return;
+    setSavingFabricId(fabric.id);
+    try {
+      const res = await authFetch(`/api/fabrics/${fabric.id}`, {
+        method: 'PATCH',
+        body: JSON.stringify({
+          retailPriceKes: Number(draft.retailPriceKes),
+          wholesalePriceKes: Number(draft.wholesalePriceKes),
+          rollLengthM: Number(draft.rollLengthM),
+        }),
+      });
+      const json = await res.json();
+      if (!res.ok) {
+        notify('err', json.error || 'Could not update fabric.');
+        return;
+      }
+      notify('ok', `${fabric.sku} saved.`);
+      onCatalogUpdated?.();
+      await loadAll();
+    } finally {
+      setSavingFabricId(null);
+    }
+  };
+
+  const handleToggleStock = async (fabric: AdminFabric) => {
+    const res = await authFetch(`/api/fabrics/${fabric.id}/stock-toggle`, {
+      method: 'PATCH',
+      body: JSON.stringify({}),
+    });
+    const json = await res.json();
+    if (!res.ok) {
+      notify('err', json.error || 'Could not update stock status.');
+      return;
+    }
+    notify('ok', `${fabric.sku} marked ${json.status === 'low' ? 'Low Stock' : 'In Stock'}.`);
+    onCatalogUpdated?.();
+    await loadAll();
+  };
+
+  const handleAddFabric = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setNewBusy(true);
+    try {
+      const res = await authFetch('/api/fabrics', {
+        method: 'POST',
+        body: JSON.stringify({
+          name: newName.trim(),
+          sku: newSku.trim().toUpperCase(),
+          category: newCategory,
+          rollWidthCm: Number(newRollWidth),
+          retailPriceKes: Number(newRetail),
+          wholesalePriceKes: Number(newWholesale),
+          rollLengthM: Number(newRollLength),
+          rollCount: Number(newRollCount),
+        }),
+      });
+      const json = await res.json();
+      if (!res.ok) {
+        notify('err', json.error || 'Could not add curtain.');
+        return;
+      }
+      notify('ok', `Added ${json.fabric.sku} to catalog.`);
+      setAddOpen(false);
+      setNewName('');
+      setNewSku('');
+      onCatalogUpdated?.();
+      await loadAll();
+    } finally {
+      setNewBusy(false);
+    }
+  };
+
+  const handleSaveSettings = async (nextFlags: ShopFeatureFlags = flags) => {
+    setSavingSettings(true);
+    try {
+      const res = await authFetch('/api/shop/settings', {
+        method: 'PATCH',
+        body: JSON.stringify({
+          name: shopName.trim(),
+          mpesaShortcode: shortCode.trim(),
+          whatsappOfficialNumber: whatsappNum.trim(),
+          adminWhatsappPhones: adminWhatsappInput
+            .split(/[,\n]/)
+            .map((s) => s.trim())
+            .filter(Boolean),
+          visitFeeKes: Number(visitFeeInput || 1000),
+          featureFlags: nextFlags,
+        }),
+      });
+      const json = await res.json();
+      if (!res.ok) {
+        notify('err', json.error || 'Could not save settings.');
+        return;
+      }
+      setFlags(json.shop.featureFlags);
+      notify('ok', 'Shop settings saved.');
+      onCatalogUpdated?.();
+      await loadAll();
+    } finally {
+      setSavingSettings(false);
+    }
+  };
+
+  const handleToggleFlag = async (key: keyof ShopFeatureFlags) => {
+    const next = { ...flags, [key]: !flags[key] };
+    setFlags(next);
+    await handleSaveSettings(next);
+  };
+
+  const handleAddStaff = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!inviteEmail.trim()) return;
+    setInviteBusy(true);
+    try {
+      const res = await authFetch('/api/admin/staff', {
+        method: 'POST',
+        body: JSON.stringify({
+          email: inviteEmail.trim(),
+          fullName: inviteName.trim(),
+          role: inviteRole,
+        }),
+      });
+      const json = await res.json();
+      if (!res.ok) {
+        notify('err', json.error || 'Could not add staff email.');
+        return;
+      }
+      setStaffList(json.staff ?? []);
+      setInviteEmail('');
+      setInviteName('');
+      notify('ok', 'Staff email approved.');
+    } finally {
+      setInviteBusy(false);
+    }
+  };
+
+  const handleRemoveStaff = async (id: number) => {
+    const res = await authFetch(`/api/admin/staff/${id}`, { method: 'DELETE' });
+    const json = await res.json();
+    if (!res.ok) {
+      notify('err', json.error || 'Could not remove staff member.');
+      return;
+    }
+    setStaffList(json.staff ?? []);
+    notify('ok', 'Staff access removed.');
+  };
+
+  if (loading && !data) {
     return (
-      <div className="max-w-7xl mx-auto px-4 py-12 space-y-4">
-        <div className="h-32 rounded-xl bg-[var(--bg-linen)] animate-pulse" />
-        <div className="h-80 rounded-xl bg-[var(--bg-linen)] animate-pulse" />
+      <div className="max-w-6xl mx-auto px-4 sm:px-6 py-12 space-y-4">
+        <div className="h-9 w-64 rounded-lg bg-[var(--bg-linen)] animate-pulse" />
+        <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
+          {[1, 2, 3, 4].map((i) => (
+            <div key={i} className="h-24 rounded-xl bg-[var(--bg-linen)] animate-pulse" />
+          ))}
+        </div>
+        <div className="h-64 rounded-xl bg-[var(--bg-linen)] animate-pulse" />
       </div>
     );
   }
 
-  const maxRev = Math.max(...data.attribution.map((a) => a.verifiedRevenueKes), 1);
-  const selectedOrder = data.orders.find((o) => o.id === selectedOrderId) ?? data.orders[0];
-
   return (
-    <div className="bg-[var(--bg-alabaster)] min-h-screen">
-      {/* Dark Espresso Executive Header */}
-      <section className="bg-[var(--bg-espresso-dark)] text-[var(--ink-on-dark)] border-b border-[var(--border-dark-subtle)]">
-        <div className="max-w-7xl mx-auto px-4 sm:px-6 py-8">
-          <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
-            <div>
-              <p className="font-mono-code text-xs text-[var(--accent-brass)]">
-                {mode === 'staff' ? 'SALESMAN SLA DESK · EASTLEIGH & KILIMANI' : 'OWNER REMOTE COMMAND COCKPIT'}
-              </p>
-              <h1 className="mt-1 font-serif-editorial text-3xl sm:text-4xl font-semibold">
-                {mode === 'staff' ? 'Active Quote Ledger & SLA Queue' : 'Al-Noor Atelier Operations & Attribution'}
-              </h1>
-            </div>
+    <div className="max-w-6xl mx-auto px-4 sm:px-6 py-8 sm:py-10 space-y-8">
+      {/* Header */}
+      <div className="flex flex-wrap items-center justify-between gap-4 border-b border-[var(--border-hairline)] pb-5">
+        <div>
+          <p className="text-xs font-medium text-[var(--accent-brass-hover)]">Owner Dashboard</p>
+          <h1 className="font-serif-editorial text-3xl sm:text-4xl font-semibold text-[var(--ink-primary)]">
+            {data?.shop.name || 'Al-Noor Atelier'}
+          </h1>
+        </div>
+        {onSignOut && (
+          <button
+            type="button"
+            onClick={() => onSignOut()}
+            className="px-3.5 py-2 rounded-lg text-xs font-semibold border border-[var(--border-strong)] hover:bg-[var(--bg-linen)] inline-flex items-center gap-1.5 cursor-pointer"
+          >
+            <LogOut className="w-3.5 h-3.5" />
+            Sign Out
+          </button>
+        )}
+      </div>
 
-            <div className="flex flex-wrap items-center gap-2.5">
+      {toast && (
+        <div
+          className={`px-4 py-3 rounded-lg text-sm font-medium flex items-center justify-between gap-3 ${
+            toast.kind === 'ok'
+              ? 'bg-[var(--cta-emerald-soft)] text-[var(--cta-emerald)] border border-[var(--cta-emerald)]/30'
+              : 'bg-[var(--status-crimson-bg)] text-[var(--status-crimson)] border border-[var(--status-crimson)]/30'
+          }`}
+        >
+          <span>{toast.text}</span>
+          <button type="button" onClick={() => setToast(null)} className="cursor-pointer">
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+      )}
+
+      {/* Top 4 KPI Cards */}
+      <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
+        <div className="rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-linen)] p-5">
+          <p className="text-xs font-medium text-[var(--ink-secondary)]">Paid Today (M-Pesa)</p>
+          <p className="mt-2 font-serif-editorial text-2xl sm:text-3xl font-semibold tabular-nums text-[var(--cta-emerald)]">
+            {formatKes(data?.kpis.paidTodayKes ?? 0)}
+          </p>
+        </div>
+        <div className="rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-linen)] p-5">
+          <p className="text-xs font-medium text-[var(--ink-secondary)]">Open Quotes &amp; Deposits</p>
+          <p className="mt-2 font-serif-editorial text-2xl sm:text-3xl font-semibold tabular-nums text-[var(--ink-primary)]">
+            {formatKes(data?.kpis.openQuotesKes ?? 0)}
+          </p>
+        </div>
+        <div className="rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-linen)] p-5">
+          <p className="text-xs font-medium text-[var(--ink-secondary)]">Unanswered Inquiries</p>
+          <p className="mt-2 font-serif-editorial text-2xl sm:text-3xl font-semibold tabular-nums text-[var(--ink-primary)]">
+            {data?.kpis.unansweredCount ?? 0}
+          </p>
+        </div>
+        <div className="rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-linen)] p-5">
+          <p className="text-xs font-medium text-[var(--ink-secondary)]">Low Fabric Rolls</p>
+          <p
+            className={`mt-2 font-serif-editorial text-2xl sm:text-3xl font-semibold tabular-nums ${
+              (data?.kpis.lowStockCount ?? 0) > 0 ? 'text-[var(--status-amber)]' : 'text-[var(--ink-primary)]'
+            }`}
+          >
+            {data?.kpis.lowStockCount ?? 0}
+          </p>
+        </div>
+      </div>
+
+      {/* 3 Simple Tabs */}
+      <div className="flex flex-wrap gap-2 border-b border-[var(--border-hairline)] pb-3">
+        {[
+          { id: 'orders' as const, label: 'Orders & Quotes' },
+          { id: 'fabrics' as const, label: 'Fabrics & Prices' },
+          { id: 'settings' as const, label: 'Simple Settings' },
+        ].map((item) => (
+          <button
+            key={item.id}
+            type="button"
+            onClick={() => setTab(item.id)}
+            className={`px-4 py-2 rounded-lg text-sm font-semibold transition-colors cursor-pointer ${
+              tab === item.id
+                ? 'bg-[var(--ink-primary)] text-[var(--ink-on-dark)]'
+                : 'bg-[var(--bg-linen)] text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]'
+            }`}
+          >
+            {item.label}
+          </button>
+        ))}
+      </div>
+
+      {/* TAB 1: ORDERS & QUOTES */}
+      {tab === 'orders' && (
+        <div className="space-y-6">
+          {/* Quick Admin Command (Paste WhatsApp Update) */}
+          <form
+            onSubmit={handleQuickAdminCommand}
+            className="rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-linen)] p-4 sm:p-5 space-y-3"
+          >
+            <div className="flex items-center gap-2">
+              <MessageSquareText className="w-4 h-4 text-[var(--accent-brass-hover)]" />
+              <h2 className="text-sm font-semibold text-[var(--ink-primary)]">
+                Quick Admin Command (Paste WhatsApp Update)
+              </h2>
+            </div>
+            <div className="flex flex-col sm:flex-row gap-2.5">
+              <input
+                type="text"
+                value={quickCmd}
+                onChange={(e) => setQuickCmd(e.target.value)}
+                placeholder="e.g. #ORD-8821: Lounge 305x258cm, Master 182x241cm  or  paid #QT-4091 25000"
+                className="flex-1 px-3.5 py-2.5 rounded-lg text-sm bg-[var(--bg-alabaster)] border border-[var(--border-hairline)] focus:border-[var(--accent-brass)] focus:outline-none"
+              />
               <button
-                type="button"
-                onClick={() => setShowPulseModal(true)}
-                className="px-4 py-2 rounded-lg text-xs font-semibold border border-[var(--accent-brass)] text-[var(--accent-brass)] hover:bg-[var(--accent-brass)]/10 cursor-pointer"
+                type="submit"
+                disabled={quickCmdBusy || !quickCmd.trim()}
+                className="px-4 py-2.5 rounded-lg text-xs font-semibold bg-[var(--ink-primary)] text-[var(--ink-on-dark)] hover:bg-[#2F2A26] inline-flex items-center justify-center gap-1.5 disabled:opacity-50 cursor-pointer"
               >
-                8:00 PM EAT Owner Pulse
+                <Send className="w-3.5 h-3.5" />
+                {quickCmdBusy ? 'Running...' : 'Apply'}
               </button>
-              <button
-                type="button"
-                onClick={loadData}
-                className="px-3.5 py-2 rounded-lg text-xs font-medium bg-[var(--bg-espresso-card)] border border-[var(--border-dark-subtle)] hover:bg-white/10 inline-flex items-center gap-1.5 cursor-pointer"
-              >
-                <RefreshCw className="w-3.5 h-3.5" />
-                Refresh
-              </button>
-              {mode === 'owner' && (
+            </div>
+            {quickCmdReply && (
+              <div className="rounded-lg bg-[var(--bg-alabaster)] border border-[var(--cta-emerald)]/30 p-3 text-xs text-[var(--ink-primary)] whitespace-pre-line flex items-start justify-between gap-3">
+                <span>{quickCmdReply}</span>
                 <button
                   type="button"
-                  onClick={downloadBackup}
-                  className="px-3.5 py-2 rounded-lg text-xs font-medium bg-[var(--bg-espresso-card)] border border-[var(--border-dark-subtle)] hover:bg-white/10 inline-flex items-center gap-1.5 cursor-pointer"
+                  onClick={() => setQuickCmdReply(null)}
+                  className="text-[var(--ink-muted)] hover:text-[var(--ink-primary)] cursor-pointer shrink-0"
+                  aria-label="Clear reply"
                 >
-                  <Download className="w-3.5 h-3.5" />
-                  Backup JSON
+                  <X className="w-3.5 h-3.5" />
                 </button>
-              )}
-              <button
-                type="button"
-                onClick={() => (onSignOut ? onSignOut() : logOut())}
-                className="px-3.5 py-2 rounded-lg text-xs font-medium bg-[var(--bg-espresso-card)] border border-[var(--border-dark-subtle)] hover:bg-white/10 inline-flex items-center gap-1.5 cursor-pointer"
-              >
-                <LogOut className="w-3.5 h-3.5" />
-                Sign Out
-              </button>
-            </div>
+              </div>
+            )}
+          </form>
+
+          <div className="relative max-w-md">
+            <Search className="w-4 h-4 text-[var(--ink-muted)] absolute left-3.5 top-1/2 -translate-y-1/2" />
+            <input
+              type="text"
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              placeholder="Search #QT-XXXX, #ORD-XXXX, name, or phone"
+              className="w-full pl-10 pr-4 py-2.5 rounded-lg text-sm bg-[var(--bg-linen)] border border-[var(--border-hairline)] focus:border-[var(--accent-brass)] focus:outline-none"
+            />
           </div>
 
-          {/* Top KPI Row */}
-          <div className="mt-7 grid grid-cols-2 lg:grid-cols-4 gap-4">
-            <div className="rounded-xl bg-[var(--bg-espresso-card)] border border-[var(--border-dark-subtle)] p-4">
-              <span className="text-xs text-[var(--ink-on-dark-muted)] block">Verified M-Pesa Cashflow</span>
-              <span className="mt-1 font-mono-code text-2xl font-bold tabular-nums text-emerald-400 block">
-                {formatKes(data.kpis.todayMpesaKes)}
-              </span>
-            </div>
-            <div className="rounded-xl bg-[var(--bg-espresso-card)] border border-[var(--border-dark-subtle)] p-4">
-              <span className="text-xs text-[var(--ink-on-dark-muted)] block">Active Open Pipeline</span>
-              <span className="mt-1 font-mono-code text-2xl font-bold tabular-nums text-[var(--ink-on-dark)] block">
-                {formatKes(data.kpis.openPipelineKes)}
-              </span>
-            </div>
-            <div className="rounded-xl bg-[var(--bg-espresso-card)] border border-[var(--border-dark-subtle)] p-4">
-              <span className="text-xs text-[var(--ink-on-dark-muted)] block">15-Min Lead SLA Breaches</span>
-              <span
-                className={`mt-1 font-mono-code text-2xl font-bold tabular-nums block ${
-                  data.kpis.slaBreachesCount > 0 ? 'text-red-400' : 'text-emerald-400'
-                }`}
-              >
-                {data.kpis.slaBreachesCount}
-              </span>
-            </div>
-            <div className="rounded-xl bg-[var(--bg-espresso-card)] border border-[var(--border-dark-subtle)] p-4">
-              <span className="text-xs text-[var(--ink-on-dark-muted)] block">Low Roll Alerts (&lt;6.0m)</span>
-              <span
-                className={`mt-1 font-mono-code text-2xl font-bold tabular-nums block ${
-                  data.kpis.lowStockCount > 0 ? 'text-amber-300' : 'text-emerald-400'
-                }`}
-              >
-                {data.kpis.lowStockCount} Rolls
-              </span>
-            </div>
-          </div>
-
-          {/* Sub-Navigation Tabs */}
-          <div className="mt-6 flex items-center gap-2 overflow-x-auto pb-1">
-            {[
-              { id: 'overview', label: 'Attribution & Rolls' },
-              { id: 'leads', label: `Lead SLA Desk (${data.leads.length})` },
-              { id: 'orders', label: `Orders, Override & Waybill (${data.orders.length})` },
-              { id: 'whatsapp', label: 'WhatsApp Admin Bot' },
-              { id: 'qa', label: 'System Health & QA Suite' },
-            ].map((t) => (
-              <button
-                key={t.id}
-                type="button"
-                onClick={() => setTab(t.id as typeof tab)}
-                className={`px-4 py-2 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                  tab === t.id
-                    ? 'bg-[var(--accent-brass)] text-[#161412]'
-                    : 'bg-[var(--bg-espresso-card)] text-[var(--ink-on-dark-muted)] hover:text-white'
-                }`}
-              >
-                {t.label}
-              </button>
-            ))}
-          </div>
-        </div>
-      </section>
-
-      <div className="max-w-7xl mx-auto px-4 sm:px-6 py-8 space-y-6">
-        {actionToast && (
-          <div className="p-3.5 rounded-lg bg-[var(--cta-emerald)] text-white text-xs font-medium flex items-center gap-2">
-            <CheckCircle2 className="w-4 h-4" />
-            {actionToast}
-          </div>
-        )}
-
-        {/* TAB 1: Closed-Loop Marketing Attribution & Low-Stock Rolls */}
-        {tab === 'overview' && (
-          <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
-            <div className="lg:col-span-7 rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-linen)] p-6">
-              <h2 className="font-serif-editorial text-2xl font-semibold text-[var(--ink-primary)]">
-                Closed-Loop Marketing ROI (Verified Shillings)
-              </h2>
-              <p className="text-xs text-[var(--ink-secondary)] mt-1">
-                Tracks UTM source from first estimator click directly to paid M-Pesa & RTGS revenue.
+          <section className="space-y-3">
+            <h2 className="font-serif-editorial text-2xl font-semibold text-[var(--ink-primary)]">Orders</h2>
+            {filteredOrders.length === 0 ? (
+              <p className="text-sm text-[var(--ink-secondary)] rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-linen)] p-5">
+                No matching orders found.
               </p>
-
-              <div className="mt-5 space-y-4">
-                {data.attribution.map((row) => {
-                  const pct = Math.round((row.verifiedRevenueKes / maxRev) * 100);
+            ) : (
+              <div className="space-y-3">
+                {filteredOrders.map((order) => {
+                  const balance = Math.max(0, order.totalAgreedKes - order.depositPaidKes);
                   return (
-                    <div key={row.channel} className="space-y-1.5">
-                      <div className="flex items-center justify-between text-xs">
-                        <span className="font-semibold text-[var(--ink-primary)]">
-                          {row.label}{' '}
-                          <span className="font-normal text-[var(--ink-muted)]">
-                            ({row.leadsCount} active leads · {row.visitsBooked} visits · {row.paidOrders} paid)
-                          </span>
-                        </span>
-                        <span className="font-mono-code font-bold tabular-nums text-[var(--cta-emerald)]">
-                          {formatKes(row.verifiedRevenueKes)}
-                        </span>
+                    <div
+                      key={order.id}
+                      className="rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-linen)] p-5 flex flex-col lg:flex-row lg:items-center justify-between gap-4"
+                    >
+                      <div className="space-y-1">
+                        <div className="flex flex-wrap items-center gap-3 text-xs">
+                          <span className="font-mono-code font-bold text-[var(--ink-primary)]">{order.orderCode}</span>
+                          <span className="text-[var(--ink-secondary)]">{formatStatusLabel(order.status)}</span>
+                          <span className="text-[var(--ink-muted)]">{order.estateOrTown}</span>
+                        </div>
+                        <p className="text-base font-semibold text-[var(--ink-primary)]">{order.customerName}</p>
+                        <p className="text-xs font-mono-code text-[var(--ink-secondary)]">+{order.customerPhone}</p>
+                        {order.measuredSummary && (
+                          <p className="text-xs text-[var(--ink-secondary)] pt-0.5">
+                            Measures: {order.measuredSummary}
+                          </p>
+                        )}
+                        {order.deliveryNote && (
+                          <p className="text-xs text-[var(--ink-secondary)] pt-0.5">
+                            Delivery Note: {order.deliveryNote}
+                          </p>
+                        )}
+                        {order.waybillInfo && (
+                          <p className="text-xs text-[var(--cta-emerald)] inline-flex items-center gap-1.5 pt-1">
+                            <Truck className="w-3.5 h-3.5" />
+                            {order.waybillInfo.busCompany} ({order.waybillInfo.plateNumber}), Waybill{' '}
+                            {order.waybillInfo.waybillCode}
+                          </p>
+                        )}
                       </div>
-                      <div className="h-2.5 rounded-full bg-[var(--bg-stone-elevated)] overflow-hidden">
-                        <div
-                          className="h-full rounded-full bg-[var(--cta-emerald)] transition-all duration-300"
-                          style={{ width: `${Math.max(4, pct)}%` }}
-                        />
+
+                      <div className="flex flex-col sm:flex-row sm:items-center gap-4">
+                        <div className="text-left sm:text-right text-xs tabular-nums">
+                          <p className="font-semibold text-[var(--ink-primary)]">
+                            Total: {formatKes(order.totalAgreedKes)}
+                          </p>
+                          <p className="text-[var(--cta-emerald)]">Paid: {formatKes(order.depositPaidKes)}</p>
+                          {balance > 0 && (
+                            <p className="text-[var(--status-amber)] font-medium">Balance: {formatKes(balance)}</p>
+                          )}
+                        </div>
+
+                        <div className="flex flex-wrap gap-2">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setEditingOrder(order);
+                              setEditStatus(order.status);
+                              setEditMeasures(order.measuredSummary || '');
+                              setEditDeliveryNote(order.deliveryNote || '');
+                              setEditPhotoUrl('');
+                            }}
+                            className="px-3.5 py-2 rounded-lg text-xs font-semibold border border-[var(--accent-brass)] text-[var(--ink-primary)] bg-[var(--bg-alabaster)] hover:bg-[var(--accent-brass-soft)] inline-flex items-center gap-1.5 cursor-pointer"
+                          >
+                            <ClipboardEdit className="w-3.5 h-3.5" />
+                            Update Order
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setPayingOrder(order);
+                              setPayAmount(String(balance > 0 ? balance : order.totalAgreedKes));
+                              setPayMethod('mpesa');
+                              setPayReceipt('');
+                            }}
+                            className="px-3.5 py-2 rounded-lg text-xs font-semibold bg-[var(--cta-emerald)] text-white hover:bg-[var(--cta-emerald-hover)] inline-flex items-center gap-1.5 cursor-pointer"
+                          >
+                            <CheckCircle2 className="w-3.5 h-3.5" />
+                            Mark Paid
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setWaybillOrder(order);
+                              setWbCompany(order.waybillInfo?.busCompany || 'Tahmeed Coach');
+                              setWbDestination(order.waybillInfo?.destination || order.estateOrTown);
+                              setWbPlate(order.waybillInfo?.plateNumber || '');
+                              setWbDriverPhone(order.waybillInfo?.driverPhone || '');
+                              setWbCode(order.waybillInfo?.waybillCode || '');
+                            }}
+                            className="px-3.5 py-2 rounded-lg text-xs font-semibold border border-[var(--border-strong)] hover:bg-[var(--bg-alabaster)] inline-flex items-center gap-1.5 cursor-pointer"
+                          >
+                            <Truck className="w-3.5 h-3.5" />
+                            Delivery / Waybill
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => onNavigateTrack(order.trackingToken)}
+                            className="px-3 py-2 rounded-lg text-xs font-medium text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] inline-flex items-center gap-1 cursor-pointer"
+                          >
+                            Track Link
+                            <ExternalLink className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
                       </div>
                     </div>
                   );
                 })}
               </div>
-            </div>
+            )}
+          </section>
 
-            <div className="lg:col-span-5 rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-linen)] p-6 space-y-4">
-              <h2 className="font-serif-editorial text-2xl font-semibold text-[var(--ink-primary)]">
-                Low-Stock Roll Alerts (&lt;6.0m)
-              </h2>
-              <div className="space-y-2.5">
-                {data.rolls
-                  .filter((r) => r.availableMeters - r.reservedMeters < 6.0)
-                  .map((r) => {
-                    const rem = Number((r.availableMeters - r.reservedMeters).toFixed(1));
-                    return (
-                      <div
-                        key={r.id}
-                        className="p-3.5 rounded-lg bg-[var(--bg-alabaster)] border border-[var(--status-amber)]/40 flex items-center justify-between text-xs"
-                      >
-                        <div>
-                          <span className="font-mono-code font-bold text-[var(--ink-primary)]">{r.rollCode}</span>
-                          <span className="text-[var(--ink-muted)] ml-2">{r.dyeLot}</span>
-                        </div>
-                        <span className="font-mono-code font-semibold text-[var(--status-amber)] inline-flex items-center gap-1">
-                          <AlertTriangle className="w-3.5 h-3.5" />
-                          {rem}m unreserved
-                        </span>
-                      </div>
-                    );
-                  })}
-              </div>
-            </div>
-          </div>
-        )}
-
-        {/* TAB 2: Centralized Lead Ledger & 15-Min SLA Audit */}
-        {tab === 'leads' && (
-          <div className="rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-alabaster)] overflow-hidden">
-            <div className="p-5 border-b border-[var(--border-hairline)] bg-[var(--bg-linen)] flex flex-wrap items-center justify-between gap-3">
-              <div>
-                <h2 className="font-serif-editorial text-2xl font-semibold">Centralized Lead Ledger & Anti-Theft SLA</h2>
-                <p className="text-xs text-[var(--ink-secondary)]">
-                  Unclaimed quotes older than 15 minutes during 08:00–20:00 EAT auto-reassign and alert the Owner.
-                </p>
-              </div>
-              <button
-                type="button"
-                onClick={triggerSlaSweep}
-                className="px-4 py-2 rounded-lg text-xs font-semibold bg-[var(--status-crimson)] text-white hover:opacity-90 inline-flex items-center gap-1.5 cursor-pointer"
-              >
-                <Clock className="w-3.5 h-3.5" />
-                Trigger 15m SLA Sweep
-              </button>
-            </div>
-
-            <div className="overflow-x-auto">
-              <table className="w-full text-left text-xs">
-                <thead className="bg-[var(--bg-linen)] border-b border-[var(--border-hairline)] text-[var(--ink-secondary)]">
-                  <tr>
-                    <th className="px-4 py-3 font-semibold">Lead & Age</th>
-                    <th className="px-4 py-3 font-semibold">Client & Estate</th>
-                    <th className="px-4 py-3 font-semibold">Channel / Intent</th>
-                    <th className="px-4 py-3 font-semibold">Est. Range</th>
-                    <th className="px-4 py-3 font-semibold">Assigned Staff</th>
-                    <th className="px-4 py-3 font-semibold text-right">Actions</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-[var(--border-hairline)]">
-                  {data.leads.map((lead) => {
-                    const ageMin = Math.max(1, Math.round((Date.now() - new Date(lead.createdAt).getTime()) / 60_000));
-                    const breached = (lead.status === 'new' && ageMin >= 15) || Boolean(lead.slaEscalatedAt);
-                    const assignee = data.users.find((u) => u.id === lead.assignedTo);
-                    const salesmen = data.users.filter((u) => u.role === 'salesman' || u.role === 'owner');
-
-                    return (
-                      <tr key={lead.id} className="hover:bg-[var(--bg-linen)]/60">
-                        <td className="px-4 py-3">
-                          <span className="font-mono-code font-bold block">{lead.leadCode}</span>
-                          <span
-                            className={`text-[11px] font-mono-code ${
-                              breached ? 'text-[var(--status-crimson)] font-bold' : 'text-[var(--ink-muted)]'
-                            }`}
-                          >
-                            {ageMin}m ago {breached ? '· SLA ALERT' : ''}
-                          </span>
-                        </td>
-                        <td className="px-4 py-3">
-                          <span className="font-semibold block">{lead.customerName}</span>
-                          <span className="text-[var(--ink-secondary)]">
-                            {lead.estate} · +{lead.customerPhone}
-                          </span>
-                        </td>
-                        <td className="px-4 py-3">
-                          <span className="font-mono-code uppercase text-[11px] font-semibold">
-                            {lead.sourceChannel}
-                          </span>{' '}
-                          ·{' '}
-                          <span
-                            className={
-                              lead.intentScore === 'high_ticket'
-                                ? 'text-[var(--accent-brass-hover)] font-semibold'
-                                : 'text-[var(--ink-secondary)]'
-                            }
-                          >
-                            {lead.intentScore}
-                          </span>
-                          <span className="block text-[11px] text-[var(--ink-muted)]">{lead.status}</span>
-                        </td>
-                        <td className="px-4 py-3 font-mono-code tabular-nums font-semibold">
-                          {formatKes(lead.estMinKes)}–{lead.estMaxKes.toLocaleString()}
-                        </td>
-                        <td className="px-4 py-3">
-                          <select
-                            value={lead.assignedTo ?? ''}
-                            onChange={async (e) => {
-                              await authFetch(`/api/leads/${lead.id}/reassign`, {
-                                method: 'PATCH',
-                                body: JSON.stringify({ userId: e.target.value }),
-                              });
-                              notify(`Reassigned ${lead.leadCode}.`);
-                              await loadData();
-                            }}
-                            className="px-2 py-1.5 rounded bg-[var(--bg-linen)] border border-[var(--border-hairline)] text-xs"
-                          >
-                            {salesmen.map((s) => (
-                              <option key={s.id} value={s.id}>
-                                {s.fullName} ({s.role})
-                              </option>
-                            ))}
-                          </select>
-                          {assignee && lead.slaEscalatedAt && (
-                            <span className="block text-[10px] text-[var(--status-amber)] mt-0.5">
-                              Auto-escalated to {assignee.fullName}
-                            </span>
-                          )}
-                        </td>
-                        <td className="px-4 py-3 text-right">
-                          {lead.status === 'new' && (
-                            <button
-                              type="button"
-                              onClick={async () => {
-                                await authFetch(`/api/leads/${lead.id}/claim`, { method: 'PATCH' });
-                                notify(`Claimed ${lead.leadCode}. SLA timer stopped.`);
-                                await loadData();
-                              }}
-                              className="px-3 py-1.5 rounded-lg text-xs font-semibold bg-[var(--cta-emerald)] text-white cursor-pointer"
-                            >
-                              Claim Lead
-                            </button>
-                          )}
-                        </td>
-                      </tr>
-                    );
-                  })}
-                </tbody>
-              </table>
-            </div>
-          </div>
-        )}
-
-        {/* TAB 3: Orders, B2B Price Override & Cargo Waybill Desk */}
-        {tab === 'orders' && selectedOrder && (
-          <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
-            <div className="lg:col-span-7 space-y-3">
-              {data.orders.map((ord) => (
-                <div
-                  key={ord.id}
-                  onClick={() => {
-                    setSelectedOrderId(ord.id);
-                    setOverrideTotal(String(ord.totalAgreedKes));
-                  }}
-                  className={`p-4 rounded-xl border cursor-pointer transition-colors ${
-                    selectedOrder.id === ord.id
-                      ? 'bg-[var(--bg-linen)] border-[var(--accent-brass)]'
-                      : 'bg-[var(--bg-alabaster)] border-[var(--border-hairline)]'
-                  }`}
-                >
-                  <div className="flex items-center justify-between gap-2">
-                    <div>
-                      <span className="font-mono-code text-xs font-bold text-[var(--ink-primary)]">
-                        {ord.orderCode} · {ord.orderType.toUpperCase()} · {ord.status.toUpperCase()}
-                      </span>
-                      <p className="text-sm font-semibold mt-0.5">{ord.customerName}</p>
-                      <p className="text-xs text-[var(--ink-secondary)]">{ord.estateOrTown}</p>
-                    </div>
-                    <div className="text-right">
-                      <span className="font-mono-code text-sm font-bold tabular-nums block">
-                        {formatKes(ord.totalAgreedKes)}
-                      </span>
-                      <button
-                        type="button"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          onNavigateTrack(ord.trackingToken);
-                        }}
-                        className="text-xs font-semibold text-[var(--cta-emerald)] underline mt-1 cursor-pointer"
-                      >
-                        Open /track/{ord.trackingToken}
-                      </button>
-                    </div>
-                  </div>
-                </div>
-              ))}
-            </div>
-
-            <div className="lg:col-span-5 space-y-5">
-              {/* Price Override Card */}
-              <div className="rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-linen)] p-5 space-y-3">
-                <h3 className="font-serif-editorial text-xl font-semibold">
-                  Owner Price Override ({selectedOrder.orderCode})
-                </h3>
-                <div className="flex gap-2">
-                  <input
-                    type="number"
-                    value={overrideTotal || selectedOrder.totalAgreedKes}
-                    onChange={(e) => setOverrideTotal(e.target.value)}
-                    className="flex-1 px-3 py-2 text-sm font-mono-code rounded-lg bg-[var(--bg-alabaster)] border border-[var(--border-hairline)]"
-                  />
-                  <button
-                    type="button"
-                    onClick={async () => {
-                      await authFetch('/api/wholesale/override', {
-                        method: 'PATCH',
-                        body: JSON.stringify({
-                          orderId: selectedOrder.id,
-                          newTotalKes: Number(overrideTotal || selectedOrder.totalAgreedKes),
-                          note: 'Owner negotiated adjustment',
-                        }),
-                      });
-                      notify(`Adjusted total for ${selectedOrder.orderCode}.`);
-                      await loadData();
-                    }}
-                    className="px-4 py-2 rounded-lg text-xs font-semibold bg-[var(--ink-primary)] text-white cursor-pointer"
-                  >
-                    Approve Price
-                  </button>
-                </div>
-              </div>
-
-              {/* Cargo Bus Waybill Dispatch Stamp */}
-              <div className="rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-linen)] p-5 space-y-3">
-                <div className="flex items-center gap-2 font-serif-editorial text-xl font-semibold">
-                  <Truck className="w-5 h-5 text-[var(--cta-emerald)]" />
-                  Stamp Cargo Bus Waybill ({selectedOrder.orderCode})
-                </div>
-                <div className="grid grid-cols-2 gap-2.5 text-xs">
-                  <input
-                    type="text"
-                    value={busCompany}
-                    onChange={(e) => setBusCompany(e.target.value)}
-                    placeholder="Bus Company"
-                    className="px-3 py-2 rounded bg-[var(--bg-alabaster)] border border-[var(--border-hairline)]"
-                  />
-                  <input
-                    type="text"
-                    value={destination}
-                    onChange={(e) => setDestination(e.target.value)}
-                    placeholder="Destination"
-                    className="px-3 py-2 rounded bg-[var(--bg-alabaster)] border border-[var(--border-hairline)]"
-                  />
-                  <input
-                    type="text"
-                    value={plateNumber}
-                    onChange={(e) => setPlateNumber(e.target.value)}
-                    placeholder="Plate e.g. KDM 482Q"
-                    className="px-3 py-2 rounded font-mono-code bg-[var(--bg-alabaster)] border border-[var(--border-hairline)]"
-                  />
-                  <input
-                    type="text"
-                    value={driverPhone}
-                    onChange={(e) => setDriverPhone(e.target.value)}
-                    placeholder="Driver Phone"
-                    className="px-3 py-2 rounded font-mono-code bg-[var(--bg-alabaster)] border border-[var(--border-hairline)]"
-                  />
-                </div>
-                <input
-                  type="text"
-                  value={waybillCode}
-                  onChange={(e) => setWaybillCode(e.target.value)}
-                  placeholder="Waybill Receipt Number"
-                  className="w-full px-3 py-2 text-xs font-mono-code rounded bg-[var(--bg-alabaster)] border border-[var(--border-hairline)]"
-                />
-                <button
-                  type="button"
-                  onClick={async () => {
-                    const res = await authFetch('/api/orders/waybill', {
-                      method: 'POST',
-                      body: JSON.stringify({
-                        orderId: selectedOrder.id,
-                        busCompany,
-                        destination,
-                        plateNumber,
-                        driverPhone,
-                        waybillCode,
-                      }),
-                    });
-                    if (res.ok) {
-                      notify(`Waybill ${waybillCode} stamped & WhatsApp/SMS dispatched to ${selectedOrder.customerName}!`);
-                      await loadData();
-                    }
-                  }}
-                  className="w-full py-2.5 px-4 rounded-lg text-xs font-semibold bg-[var(--cta-emerald)] text-white hover:bg-[var(--cta-emerald-hover)] cursor-pointer"
-                >
-                  Attach Waybill & Push WhatsApp + SMS Alert
-                </button>
-              </div>
-            </div>
-          </div>
-        )}
-
-        {/* TAB 4: WhatsApp Admin Command & Multi-Photo Catalog Bot */}
-        {tab === 'whatsapp' && (
-          <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
-            <div className="lg:col-span-6 rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-linen)] p-6 space-y-4">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="flex items-center gap-2">
-                  <Bot className="w-5 h-5 text-[var(--cta-emerald)]" />
-                  <h2 className="font-serif-editorial text-2xl font-semibold">
-                    WhatsApp Admin &amp; Catalog Bot
-                  </h2>
-                </div>
-                <span className="font-mono-code text-[11px] text-[var(--ink-muted)]">
-                  Webhook: /api/whatsapp/webhook
-                </span>
-              </div>
-              <p className="text-xs text-[var(--ink-secondary)]">
-                Node.js + Meta Cloud API router with bounded Gemini AI (4s timeout) + Swahili/English regex fallback. Attach 2+ photos and send natural stock captions or commands (<span className="font-mono-code">pulse</span>, <span className="font-mono-code">stock</span>, <span className="font-mono-code">update</span>, <span className="font-mono-code">dispatch</span>).
+          <section className="space-y-3 pt-2">
+            <h2 className="font-serif-editorial text-2xl font-semibold text-[var(--ink-primary)]">Recent Quotes</h2>
+            {filteredLeads.length === 0 ? (
+              <p className="text-sm text-[var(--ink-secondary)] rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-linen)] p-5">
+                No matching quotes found.
               </p>
-
-              {/* Authorized SIM selector */}
-              <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-[var(--bg-alabaster)] border border-[var(--border-hairline)] px-3 py-2 text-xs">
-                <span className="inline-flex items-center gap-1.5 font-medium text-[var(--ink-primary)]">
-                  <ShieldCheck className="w-4 h-4 text-[var(--cta-emerald)]" />
-                  Sender WhatsApp SIM
-                </span>
-                <select
-                  value={senderPhone}
-                  onChange={(e) => setSenderPhone(e.target.value)}
-                  className="font-mono-code text-xs bg-transparent focus:outline-none cursor-pointer"
-                >
-                  <option value="+254722884100">+254722884100 (Abdi Noor · Owner)</option>
-                  <option value="+254711223344">+254711223344 (Hassan Ali · Salesman)</option>
-                  <option value="+254799000111">+254799000111 (Unauthorized Test SIM)</option>
-                </select>
-              </div>
-
-              {/* Presets */}
-              <div className="flex flex-wrap gap-1.5">
-                {BOT_PRESETS.map((p) => (
-                  <button
-                    key={p.label}
-                    type="button"
-                    onClick={() => {
-                      setBotText(p.text);
-                      setBotFault(p.fault);
-                      setBotImages(p.images ?? []);
-                      setPendingDraft(null);
-                    }}
-                    className="px-2.5 py-1.5 rounded text-[11px] font-medium bg-[var(--bg-alabaster)] border border-[var(--border-hairline)] hover:border-[var(--accent-brass)] cursor-pointer"
-                  >
-                    {p.label}
-                  </button>
-                ))}
-              </div>
-
-              {/* Multi-image uploader + attached photo preview */}
-              <div className="rounded-lg border border-dashed border-[var(--border-strong)] bg-[var(--bg-alabaster)] p-3 space-y-2.5">
-                <div className="flex items-center justify-between gap-2">
-                  <span className="text-xs font-medium text-[var(--ink-primary)]">
-                    Attached WhatsApp Photos ({botImages.length})
-                  </span>
-                  <label className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded text-[11px] font-semibold bg-[var(--bg-linen)] border border-[var(--border-hairline)] hover:border-[var(--accent-brass)] cursor-pointer">
-                    <ImagePlus className="w-3.5 h-3.5 text-[var(--cta-emerald)]" />
-                    Upload Photos
-                    <input
-                      type="file"
-                      accept="image/*"
-                      multiple
-                      className="sr-only"
-                      onChange={(e) => handlePhotoFiles(e.target.files)}
-                    />
-                  </label>
-                </div>
-
-                {botImages.length === 0 ? (
-                  <p className="text-[11px] text-[var(--ink-muted)]">
-                    No photos attached. Upload 2+ photos (Pic 1 routes to Fabric Swatch, Pic 2+ routes to Nairobi Lookbook).
-                  </p>
-                ) : (
-                  <div className="grid grid-cols-2 gap-2.5">
-                    {botImages.map((img, idx) => (
-                      <div
-                        key={`${img.name}-${idx}`}
-                        className="relative rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-linen)] overflow-hidden"
-                      >
-                        {img.dataUrl && (
-                          <img
-                            src={img.dataUrl}
-                            alt={img.name}
-                            referrerPolicy="no-referrer"
-                            className="w-full h-24 object-cover"
-                          />
+            ) : (
+              <div className="space-y-2.5">
+                {filteredLeads.map((lead) => {
+                  const waDigits = lead.customerPhone.replace(/\D/g, '');
+                  return (
+                    <div
+                      key={lead.id}
+                      className="rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-alabaster)] p-4 flex flex-wrap items-center justify-between gap-3"
+                    >
+                      <div className="space-y-0.5">
+                        <div className="flex flex-wrap items-center gap-2.5 text-xs">
+                          <span className="font-mono-code font-bold text-[var(--ink-primary)]">{lead.leadCode}</span>
+                          <span className="text-[var(--ink-secondary)]">{formatStatusLabel(lead.status)}</span>
+                          {lead.estate && <span className="text-[var(--ink-muted)]">{lead.estate}</span>}
+                        </div>
+                        <p className="text-sm font-semibold text-[var(--ink-primary)]">
+                          {lead.customerName || 'Walk-in / WhatsApp Customer'}
+                        </p>
+                        <p className="text-xs font-mono-code text-[var(--ink-secondary)]">+{lead.customerPhone}</p>
+                        {lead.measuredSummary && (
+                          <p className="text-xs text-[var(--ink-secondary)]">Measures: {lead.measuredSummary}</p>
                         )}
-                        <div className="px-2 py-1.5 flex items-center justify-between gap-1 text-[10px]">
-                          <span className="font-mono-code truncate text-[var(--ink-primary)]">
-                            {idx === 0 ? 'Pic 1: Product Swatch' : `Pic ${idx + 1}: Installation`}
-                          </span>
+                      </div>
+                      <div className="flex flex-wrap items-center gap-2.5">
+                        <span className="text-xs font-mono-code tabular-nums text-[var(--ink-primary)]">
+                          {formatKes(lead.estMinKes)} to {formatKes(lead.estMaxKes)}
+                        </span>
+                        {lead.status !== 'converted' && (
                           <button
                             type="button"
-                            onClick={() => setBotImages((prev) => prev.filter((_, i) => i !== idx))}
-                            aria-label={`Remove ${img.name}`}
-                            className="text-[var(--ink-muted)] hover:text-[var(--status-crimson)] cursor-pointer"
+                            onClick={() => {
+                              setConvertingLead(lead);
+                              const mid = Math.round((lead.estMinKes + lead.estMaxKes) / 2);
+                              setConvTotal(String(mid || 25000));
+                              setConvDeposit(String(Math.round((mid || 25000) * 0.5)));
+                              setConvMethod('mpesa');
+                              setConvReceipt('');
+                            }}
+                            className="px-3 py-1.5 rounded-lg text-xs font-semibold bg-[var(--cta-emerald)] text-white hover:bg-[var(--cta-emerald-hover)] cursor-pointer"
                           >
-                            <X className="w-3.5 h-3.5" />
+                            Record Payment / Create Order
                           </button>
-                        </div>
+                        )}
+                        <a
+                          href={`https://wa.me/${waDigits}`}
+                          target="_blank"
+                          rel="noreferrer"
+                          className="px-3 py-1.5 rounded-lg text-xs font-semibold border border-[var(--cta-emerald)] text-[var(--cta-emerald)] hover:bg-[var(--cta-emerald-soft)]"
+                        >
+                          WhatsApp
+                        </a>
                       </div>
-                    ))}
-                  </div>
-                )}
+                    </div>
+                  );
+                })}
               </div>
+            )}
+          </section>
+        </div>
+      )}
 
-              <textarea
-                rows={3}
-                value={botText}
-                onChange={(e) => setBotText(e.target.value)}
-                placeholder="Type WhatsApp caption or command..."
-                className="w-full p-3 text-sm rounded-lg bg-[var(--bg-alabaster)] border border-[var(--border-hairline)] focus:border-[var(--accent-brass)] focus:outline-none"
-              />
-
-              <div className="flex items-center justify-between gap-3">
-                <select
-                  value={botFault}
-                  onChange={(e) => setBotFault(e.target.value as typeof botFault)}
-                  className="px-3 py-2 text-xs rounded-lg bg-[var(--bg-alabaster)] border border-[var(--border-hairline)]"
-                >
-                  <option value="none">Fault Mode: Normal Pipeline</option>
-                  <option value="timeout">Fault Test: Simulate 4s Timeout</option>
-                  <option value="malformed_json">Fault Test: Malformed LLM JSON</option>
-                </select>
-                <button
-                  type="button"
-                  disabled={botLoading}
-                  onClick={() => runBotCommand(undefined, true)}
-                  className="px-5 py-2.5 rounded-lg text-xs font-semibold bg-[var(--cta-emerald)] text-white hover:bg-[var(--cta-emerald-hover)] inline-flex items-center gap-1.5 cursor-pointer"
-                >
-                  <Send className="w-3.5 h-3.5" />
-                  {botLoading ? 'Processing...' : 'Send WhatsApp Message'}
-                </button>
-              </div>
+      {/* TAB 2: FABRICS & PRICES */}
+      {tab === 'fabrics' && (
+        <div className="space-y-8">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <h2 className="font-serif-editorial text-2xl font-semibold text-[var(--ink-primary)]">
+                Catalog &amp; Prices
+              </h2>
+              <p className="text-xs text-[var(--ink-secondary)]">
+                Update prices, roll lengths, photos, and stock status directly. Changes show on the storefront right away.
+              </p>
             </div>
+            <button
+              type="button"
+              onClick={() => setAddOpen(true)}
+              className="px-4 py-2.5 rounded-lg text-sm font-semibold bg-[var(--ink-primary)] text-[var(--ink-on-dark)] hover:bg-[#2F2A26] inline-flex items-center gap-1.5 cursor-pointer"
+            >
+              <Plus className="w-4 h-4" />
+              Add New Curtain
+            </button>
+          </div>
 
-            <div className="lg:col-span-6 rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-alabaster)] p-6 space-y-4">
-              <div className="flex items-center justify-between gap-2">
-                <h3 className="font-serif-editorial text-2xl font-semibold">Conversational Thread &amp; Intent Trace</h3>
-                {chatHistory.length > 0 && (
-                  <button
-                    type="button"
-                    onClick={() => runBotCommand('cancel', true)}
-                    className="text-[11px] font-medium text-[var(--ink-muted)] hover:text-[var(--ink-primary)] underline cursor-pointer"
-                  >
-                    Reset Thread
-                  </button>
-                )}
-              </div>
-              {!botReply ? (
-                <p className="text-xs text-[var(--ink-muted)] py-10 text-center">
-                  Click &ldquo;Send WhatsApp Message&rdquo; to test natural intent detection (price updates, stock checks, 2-photo additions, M-Pesa pulse) and multi-turn replies.
-                </p>
-              ) : (
-                <div className="space-y-4">
-                  {/* Command & Intent summary header */}
-                  <div className="grid grid-cols-3 gap-2 text-xs bg-[var(--bg-linen)] p-3 rounded-lg border border-[var(--border-hairline)]">
+          <div className="grid grid-cols-1 gap-4">
+            {(data?.fabrics ?? []).map((fab) => {
+              const draft = fabricDrafts[fab.id] ?? {
+                retailPriceKes: String(fab.retailPriceKes),
+                wholesalePriceKes: String(fab.wholesaleTiers.tier1_1_4),
+                rollLengthM: String(fab.rolls?.[0]?.initialMeters ?? 30),
+              };
+              const isLow = (fab.rolls ?? []).some(
+                (r) => r.status === 'low' || r.availableMeters - r.reservedMeters < 6
+              );
+              return (
+                <div
+                  key={fab.id}
+                  className="rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-linen)] p-5 grid grid-cols-1 lg:grid-cols-12 gap-5 items-start"
+                >
+                  <div className="lg:col-span-4 space-y-3">
                     <div>
-                      <span className="text-[var(--ink-muted)] block">Auth &amp; Intent</span>
-                      <span className="font-mono-code font-semibold">
-                        {botReply.authorized ? botReply.commandType : 'DENIED'}
-                      </span>
+                      <p className="font-mono-code text-xs font-bold text-[var(--ink-secondary)]">{fab.sku}</p>
+                      <h3 className="text-base font-semibold text-[var(--ink-primary)]">{fab.name}</h3>
+                      <p className="text-xs text-[var(--ink-muted)]">
+                        {fab.rollWidthCm}cm wide | {fab.origin} | {(fab.totalUnreservedMeters ?? 0).toFixed(1)}m free
+                      </p>
                     </div>
-                    <div>
-                      <span className="text-[var(--ink-muted)] block">Intent Engine</span>
-                      <span className="font-mono-code font-semibold">
-                        {botReply.intentStage} ({Math.round(botReply.intentConfidence * 100)}%)
-                      </span>
-                    </div>
-                    <div>
-                      <span className="text-[var(--ink-muted)] block">Session / Stock</span>
-                      <span className="font-mono-code font-semibold tabular-nums">
-                        {botTrace
-                          ? `${botTrace.rollsCreated} rolls · ${botTrace.savedInstallation ? 'Lookbook ✓' : 'Draft/Swatch'}`
-                          : botReply.awaitingFollowUp
-                            ? 'Awaiting Reply'
-                            : 'Completed'}
-                      </span>
-                    </div>
+                    <PhotoUploadControl
+                      targetType="fabric"
+                      targetId={fab.id}
+                      currentUrl={fab.media.uploadedPhotoUrl}
+                      label="Fabric Photo"
+                      onUploaded={() => {
+                        onCatalogUpdated?.();
+                        loadAll();
+                      }}
+                    />
                   </div>
 
-                  {botTrace?.llmError && (
-                    <p className="text-xs text-[var(--status-amber)] bg-[var(--status-amber-bg)] p-2.5 rounded-lg">
-                      {botTrace.llmError}
-                    </p>
-                  )}
-
-                  {/* Multi-turn WhatsApp Conversation History */}
-                  <div className="max-h-72 overflow-y-auto space-y-2.5 pr-1">
-                    {chatHistory.map((msg) => (
-                      <div
-                        key={msg.id}
-                        className={`rounded-xl p-3 text-xs ${
-                          msg.sender === 'admin'
-                            ? 'ml-8 bg-[var(--bg-linen)] border border-[var(--border-hairline)] text-[var(--ink-primary)]'
-                            : botReply.authorized
-                              ? 'mr-6 border border-[var(--cta-emerald)] bg-[#E7F3EC] text-[var(--ink-primary)]'
-                              : 'mr-6 border border-[var(--status-crimson)] bg-[var(--status-crimson-bg)] text-[var(--ink-primary)]'
-                        }`}
-                      >
-                        <div className="flex items-center justify-between gap-2 mb-1">
-                          <span className="font-semibold inline-flex items-center gap-1 text-[11px] text-[var(--ink-secondary)]">
-                            {msg.sender === 'bot' && <MessageSquare className="w-3.5 h-3.5 text-[var(--cta-emerald)]" />}
-                            {msg.sender === 'admin' ? 'Admin (WhatsApp)' : 'Al-Noor Bot'}
-                          </span>
-                          {msg.meta && (
-                            <span className="font-mono-code text-[10px] text-[var(--ink-muted)]">{msg.meta}</span>
-                          )}
-                        </div>
-                        <pre className="font-sans whitespace-pre-wrap leading-relaxed">{msg.text}</pre>
-                      </div>
-                    ))}
-                  </div>
-
-                  {/* Quick-Reply Chips + Multi-Turn Conversational Reply Bar */}
-                  <div className="rounded-xl border border-[var(--border-strong)] bg-[var(--bg-linen)] p-3 space-y-2.5 text-xs">
-                    {botReply.quickReplies && botReply.quickReplies.length > 0 && (
-                      <div className="flex flex-wrap items-center gap-1.5">
-                        <span className="text-[11px] text-[var(--ink-muted)] mr-1">Quick replies:</span>
-                        {botReply.quickReplies.map((qr) => (
-                          <button
-                            key={qr}
-                            type="button"
-                            disabled={botLoading}
-                            onClick={() => runBotCommand(qr)}
-                            className="px-2.5 py-1 rounded bg-white border border-[var(--border-hairline)] hover:border-[var(--cta-emerald)] font-mono-code text-[11px] cursor-pointer"
-                          >
-                            {qr}
-                          </button>
-                        ))}
-                      </div>
-                    )}
-
-                    <div className="flex items-center gap-2">
-                      <input
-                        type="text"
-                        value={followUpInput}
-                        onChange={(e) => setFollowUpInput(e.target.value)}
-                        onKeyDown={(e) => {
-                          if (e.key === 'Enter' && followUpInput.trim()) {
-                            e.preventDefault();
-                            runBotCommand(followUpInput);
-                          }
-                        }}
-                        placeholder={
-                          botReply.awaitingFollowUp
-                            ? 'Reply naturally in conversation (e.g. "1 to 2150", "1850", "TRK-104 1950")...'
-                            : 'Continue chatting (e.g. "how much sheer stock?", "change TRK-104 to 2000")...'
-                        }
-                        className="flex-1 px-3 py-2 rounded-lg bg-[var(--bg-alabaster)] border border-[var(--border-hairline)] focus:border-[var(--accent-brass)] focus:outline-none text-xs"
-                      />
-                      <button
-                        type="button"
-                        disabled={botLoading || !followUpInput.trim()}
-                        onClick={() => runBotCommand(followUpInput)}
-                        className="px-4 py-2 rounded-lg bg-[var(--cta-emerald)] text-white font-semibold text-xs inline-flex items-center gap-1 cursor-pointer disabled:opacity-50"
-                      >
-                        <Send className="w-3.5 h-3.5" />
-                        Reply
-                      </button>
-                    </div>
-                  </div>
-
-                  {/* Catalog trace details card when an item was added */}
-                  {botTrace && (
-                    <div className="rounded-xl border border-[var(--cta-emerald)] bg-[#E7F3EC] p-3.5 space-y-2.5 text-xs">
-                      <div className="font-semibold text-[var(--cta-emerald)]">
-                        {botTrace.whatsappConfirmationCard.title}
-                      </div>
-                      {botTrace.whatsappConfirmationCard.statusLabel === 'BLOCKED_MISSING_PRICE' && pendingDraft && (
-                        <div className="flex flex-wrap items-center gap-2 pt-1">
-                          <input
-                            type="number"
-                            value={editPriceInput}
-                            onChange={(e) => setEditPriceInput(e.target.value)}
-                            placeholder="KES/m e.g. 1850"
-                            className="w-32 px-2.5 py-1.5 rounded bg-white border border-[var(--border-strong)] font-mono-code"
-                          />
-                          <button
-                            type="button"
-                            disabled={botLoading || !editPriceInput}
-                            onClick={() => runBotCommand(editPriceInput)}
-                            className="px-3.5 py-1.5 rounded bg-[var(--cta-emerald)] text-white font-semibold cursor-pointer"
-                          >
-                            Reply &ldquo;{editPriceInput}&rdquo; &amp; Publish
-                          </button>
-                        </div>
-                      )}
-
-                    {/* Draft Confirmation Publish when savedFabric exists but isn't live yet */}
-                    {botTrace?.savedFabric && !botTrace.savedFabric.isPublished && (
-                      <div className="pt-2 flex flex-wrap items-center gap-2">
+                  <div className="lg:col-span-8 space-y-4">
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                      <label className="block text-xs font-medium text-[var(--ink-secondary)]">
+                        Retail Price (KES/m)
                         <input
                           type="number"
-                          value={editPriceInput}
-                          onChange={(e) => setEditPriceInput(e.target.value)}
-                          placeholder="KES Price"
-                          className="w-28 px-2.5 py-1.5 rounded bg-white border border-[var(--border-strong)] font-mono-code"
+                          min={100}
+                          value={draft.retailPriceKes}
+                          onChange={(e) =>
+                            setFabricDrafts((prev) => ({
+                              ...prev,
+                              [fab.id]: { ...draft, retailPriceKes: e.target.value },
+                            }))
+                          }
+                          className="mt-1 w-full px-3 py-2 rounded-lg text-sm font-mono-code bg-[var(--bg-alabaster)] border border-[var(--border-hairline)]"
                         />
-                        <button
-                          type="button"
-                          onClick={() => publishDraft(botTrace.savedFabric!.id)}
-                          className="px-3 py-1.5 rounded bg-[var(--cta-emerald)] text-white font-semibold cursor-pointer"
-                        >
-                          Publish Now
-                        </button>
-                      </div>
-                    )}
-
-                    {/* Confirmation preview of routed assets */}
-                    {botTrace?.savedFabric && (
-                      <div className="pt-2 border-t border-[var(--cta-emerald)]/25 grid grid-cols-2 gap-2 text-[11px]">
-                        <div className="p-2 rounded bg-white/80">
-                          <span className="font-semibold block text-[var(--ink-primary)]">Storefront Fabric Saved</span>
-                          <span className="font-mono-code text-[var(--ink-secondary)]">
-                            {botTrace.savedFabric.sku} · {botTrace.rollsCreated} rolls ({botTrace.rollsCreated * 30}m)
-                          </span>
-                        </div>
-                        <div className="p-2 rounded bg-white/80">
-                          <span className="font-semibold block text-[var(--ink-primary)]">Lookbook Gallery</span>
-                          <span className="font-mono-code text-[var(--ink-secondary)]">
-                            {botTrace.savedInstallation
-                              ? `Added: ${botTrace.savedInstallation.title}`
-                              : 'No installation photo tagged'}
-                          </span>
-                        </div>
-                      </div>
-                    )}
+                      </label>
+                      <label className="block text-xs font-medium text-[var(--ink-secondary)]">
+                        Wholesale Price (KES/m)
+                        <input
+                          type="number"
+                          min={100}
+                          value={draft.wholesalePriceKes}
+                          onChange={(e) =>
+                            setFabricDrafts((prev) => ({
+                              ...prev,
+                              [fab.id]: { ...draft, wholesalePriceKes: e.target.value },
+                            }))
+                          }
+                          className="mt-1 w-full px-3 py-2 rounded-lg text-sm font-mono-code bg-[var(--bg-alabaster)] border border-[var(--border-hairline)]"
+                        />
+                      </label>
+                      <label className="block text-xs font-medium text-[var(--ink-secondary)]">
+                        Roll Length (m)
+                        <input
+                          type="number"
+                          min={5}
+                          max={200}
+                          value={draft.rollLengthM}
+                          onChange={(e) =>
+                            setFabricDrafts((prev) => ({
+                              ...prev,
+                              [fab.id]: { ...draft, rollLengthM: e.target.value },
+                            }))
+                          }
+                          className="mt-1 w-full px-3 py-2 rounded-lg text-sm font-mono-code bg-[var(--bg-alabaster)] border border-[var(--border-hairline)]"
+                        />
+                      </label>
                     </div>
-                  )}
+
+                    <div className="flex flex-wrap items-center gap-3">
+                      <button
+                        type="button"
+                        disabled={savingFabricId === fab.id}
+                        onClick={() => handleSaveFabric(fab)}
+                        className="px-4 py-2 rounded-lg text-xs font-semibold bg-[var(--ink-primary)] text-[var(--ink-on-dark)] hover:bg-[#2F2A26] disabled:opacity-50 cursor-pointer"
+                      >
+                        {savingFabricId === fab.id ? 'Saving...' : 'Save Prices'}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleToggleStock(fab)}
+                        className={`px-4 py-2 rounded-lg text-xs font-semibold border cursor-pointer ${
+                          isLow
+                            ? 'border-[var(--status-amber)] bg-[var(--bg-alabaster)] text-[var(--status-amber)]'
+                            : 'border-[var(--cta-emerald)] bg-[var(--cta-emerald-soft)] text-[var(--cta-emerald)]'
+                        }`}
+                      >
+                        {isLow ? 'Low Stock (Tap to Mark In Stock)' : 'In Stock (Tap to Mark Low)'}
+                      </button>
+                    </div>
+                  </div>
                 </div>
+              );
+            })}
+          </div>
+
+          {/* Hero & Lookbook Photos */}
+          <section className="pt-4 border-t border-[var(--border-hairline)] space-y-4">
+            <h3 className="font-serif-editorial text-2xl font-semibold text-[var(--ink-primary)]">
+              Hero &amp; Lookbook Photos
+            </h3>
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+              <PhotoUploadControl
+                targetType="hero"
+                currentUrl={heroImageUrl}
+                label="Homepage Hero Banner Photo"
+                onUploaded={() => onCatalogUpdated?.()}
+              />
+              {gallery.map((item) => (
+                <PhotoUploadControl
+                  key={item.id}
+                  targetType="lookbook"
+                  targetId={item.id}
+                  currentUrl={item.uploadedImageUrl}
+                  label={`${item.title} (${item.estate})`}
+                  onUploaded={() => onCatalogUpdated?.()}
+                />
+              ))}
+            </div>
+          </section>
+        </div>
+      )}
+
+      {/* TAB 3: SIMPLE SETTINGS */}
+      {tab === 'settings' && (
+        <div className="space-y-8 max-w-3xl">
+          <section className="rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-linen)] p-6 space-y-4">
+            <h2 className="font-serif-editorial text-2xl font-semibold text-[var(--ink-primary)]">Shop Details</h2>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+              <label className="block text-xs font-medium text-[var(--ink-secondary)] sm:col-span-2">
+                Shop Name
+                <input
+                  type="text"
+                  value={shopName}
+                  onChange={(e) => setShopName(e.target.value)}
+                  className="mt-1 w-full px-3.5 py-2.5 rounded-lg text-sm bg-[var(--bg-alabaster)] border border-[var(--border-hairline)]"
+                />
+              </label>
+              <label className="block text-xs font-medium text-[var(--ink-secondary)]">
+                Till / Paybill Shortcode
+                <input
+                  type="text"
+                  value={shortCode}
+                  onChange={(e) => setShortCode(e.target.value)}
+                  className="mt-1 w-full px-3.5 py-2.5 rounded-lg text-sm font-mono-code bg-[var(--bg-alabaster)] border border-[var(--border-hairline)]"
+                />
+              </label>
+              <label className="block text-xs font-medium text-[var(--ink-secondary)]">
+                Official Shop WhatsApp Number
+                <input
+                  type="tel"
+                  value={whatsappNum}
+                  onChange={(e) => setWhatsappNum(e.target.value)}
+                  placeholder="254722884100"
+                  className="mt-1 w-full px-3.5 py-2.5 rounded-lg text-sm font-mono-code bg-[var(--bg-alabaster)] border border-[var(--border-hairline)]"
+                />
+              </label>
+              <label className="block text-xs font-medium text-[var(--ink-secondary)]">
+                Home Visit Fee (KES)
+                <input
+                  type="number"
+                  min={0}
+                  max={20000}
+                  value={visitFeeInput}
+                  onChange={(e) => setVisitFeeInput(e.target.value)}
+                  className="mt-1 w-full px-3.5 py-2.5 rounded-lg text-sm font-mono-code bg-[var(--bg-alabaster)] border border-[var(--border-hairline)]"
+                />
+              </label>
+              <label className="block text-xs font-medium text-[var(--ink-secondary)]">
+                Authorized Admin WhatsApp SIM(s)
+                <input
+                  type="text"
+                  value={adminWhatsappInput}
+                  onChange={(e) => setAdminWhatsappInput(e.target.value)}
+                  placeholder="e.g. 254722884100, 254700111222"
+                  className="mt-1 w-full px-3.5 py-2.5 rounded-lg text-sm font-mono-code bg-[var(--bg-alabaster)] border border-[var(--border-hairline)]"
+                />
+              </label>
+            </div>
+            <button
+              type="button"
+              disabled={savingSettings}
+              onClick={() => handleSaveSettings()}
+              className="px-5 py-2.5 rounded-lg text-sm font-semibold bg-[var(--ink-primary)] text-[var(--ink-on-dark)] hover:bg-[#2F2A26] disabled:opacity-50 cursor-pointer"
+            >
+              {savingSettings ? 'Saving...' : 'Save Shop Details'}
+            </button>
+          </section>
+
+          <section className="rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-linen)] p-6 space-y-5">
+            <div>
+              <h2 className="font-serif-editorial text-2xl font-semibold text-[var(--ink-primary)]">Staff Access</h2>
+              <p className="text-xs text-[var(--ink-secondary)] mt-1">
+                Only emails added below can sign in. Unknown Google accounts are blocked as pending.
+              </p>
+            </div>
+
+            <form onSubmit={handleAddStaff} className="grid grid-cols-1 sm:grid-cols-12 gap-2.5">
+              <input
+                type="email"
+                required
+                value={inviteEmail}
+                onChange={(e) => setInviteEmail(e.target.value)}
+                placeholder="staff@gmail.com"
+                className="sm:col-span-5 px-3 py-2 rounded-lg text-sm bg-[var(--bg-alabaster)] border border-[var(--border-hairline)]"
+              />
+              <input
+                type="text"
+                value={inviteName}
+                onChange={(e) => setInviteName(e.target.value)}
+                placeholder="Name (optional)"
+                className="sm:col-span-3 px-3 py-2 rounded-lg text-sm bg-[var(--bg-alabaster)] border border-[var(--border-hairline)]"
+              />
+              <select
+                value={inviteRole}
+                onChange={(e) => setInviteRole(e.target.value as 'staff' | 'owner' | 'fundi')}
+                className="sm:col-span-2 px-2.5 py-2 rounded-lg text-sm bg-[var(--bg-alabaster)] border border-[var(--border-hairline)]"
+              >
+                <option value="staff">Staff</option>
+                <option value="owner">Owner</option>
+                <option value="fundi">Fundi</option>
+              </select>
+              <button
+                type="submit"
+                disabled={inviteBusy}
+                className="sm:col-span-2 px-3 py-2 rounded-lg text-xs font-semibold bg-[var(--cta-emerald)] text-white hover:bg-[var(--cta-emerald-hover)] disabled:opacity-50 cursor-pointer"
+              >
+                Add
+              </button>
+            </form>
+
+            <div className="divide-y divide-[var(--border-hairline)] border-t border-[var(--border-hairline)]">
+              {staffList.length === 0 ? (
+                <p className="py-3 text-xs text-[var(--ink-secondary)]">
+                  No staff emails added yet. Add up to 3 or 4 team Google emails above.
+                </p>
+              ) : (
+                staffList.map((member) => (
+                  <div key={member.id} className="py-3 flex items-center justify-between gap-3 text-sm">
+                    <div>
+                      <p className="font-medium text-[var(--ink-primary)]">{member.email}</p>
+                      <p className="text-xs text-[var(--ink-secondary)]">
+                        {member.fullName} | Role: {member.role} {member.isActive ? '' : '(Inactive)'}
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => handleRemoveStaff(member.id)}
+                      className="p-2 rounded-lg text-[var(--status-crimson)] hover:bg-[var(--status-crimson-bg)] cursor-pointer"
+                      aria-label={`Remove ${member.email}`}
+                    >
+                      <Trash2 className="w-4 h-4" />
+                    </button>
+                  </div>
+                ))
               )}
             </div>
 
-            {/* Real Photos (Cloudinary) Uploader Section */}
-            <div className="lg:col-span-12 rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-linen)] p-6 space-y-4">
-              <div>
-                <h3 className="font-serif-editorial text-2xl font-semibold text-[var(--ink-primary)]">
-                  Real Photos (Cloudinary)
-                </h3>
-                <p className="text-xs text-[var(--ink-secondary)] mt-1">
-                  Upload real client &amp; showroom photos from your phone or paste an https:// link. Cloudinary automatically serves lightweight WebP/AVIF copies for Kenyan mobile data.
-                </p>
-              </div>
-              <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-                <PhotoUploadControl
-                  targetType="hero"
-                  currentUrl={heroImageUrl}
-                  label="Storefront Hero Photo"
-                  onUploaded={() => {
-                    notify('Storefront hero photo updated.');
-                    onCatalogUpdated?.();
-                  }}
+            <div className="pt-2 space-y-3 border-t border-[var(--border-hairline)]">
+              <label className="flex items-center justify-between gap-4 cursor-pointer">
+                <div>
+                  <p className="text-sm font-medium text-[var(--ink-primary)]">Enable Staff Follow-Up Desk (/staff)</p>
+                  <p className="text-xs text-[var(--ink-secondary)]">
+                    Lets approved staff view customer quotes and mark them Called or Booked.
+                  </p>
+                </div>
+                <input
+                  type="checkbox"
+                  checked={flags.enableStaffDesk}
+                  onChange={() => handleToggleFlag('enableStaffDesk')}
+                  className="w-5 h-5 accent-[var(--cta-emerald)] cursor-pointer"
                 />
+              </label>
 
-                <div className="space-y-2">
-                  <select
-                    value={selectedFabricPhotoId || data.fabrics[0]?.id || ''}
-                    onChange={(e) => setSelectedFabricPhotoId(e.target.value)}
-                    className="w-full px-3 py-2 rounded-lg text-xs bg-[var(--bg-alabaster)] border border-[var(--border-hairline)]"
-                  >
-                    {data.fabrics.map((f) => (
-                      <option key={f.id} value={f.id}>
-                        {f.sku} — {f.name}
-                      </option>
-                    ))}
-                  </select>
-                  {(() => {
-                    const activeFab = data.fabrics.find((f) => f.id === (selectedFabricPhotoId || data.fabrics[0]?.id));
-                    return activeFab ? (
-                      <PhotoUploadControl
-                        targetType="fabric"
-                        targetId={activeFab.id}
-                        currentUrl={activeFab.media.uploadedPhotoUrl}
-                        label={`Fabric Photo (${activeFab.sku})`}
-                        onUploaded={() => {
-                          notify(`Updated photo for ${activeFab.sku}.`);
-                          loadData();
-                          onCatalogUpdated?.();
-                        }}
-                      />
-                    ) : null;
-                  })()}
+              <label className="flex items-center justify-between gap-4 cursor-pointer">
+                <div>
+                  <p className="text-sm font-medium text-[var(--ink-primary)]">Require Staff Lead Logging</p>
+                  <p className="text-xs text-[var(--ink-secondary)]">
+                    Reminds staff to log follow-up status on every incoming inquiry.
+                  </p>
                 </div>
-
-                <div className="space-y-2">
-                  {gallery.length > 0 ? (
-                    <>
-                      <select
-                        value={selectedGalleryPhotoId || gallery[0]?.id || ''}
-                        onChange={(e) => setSelectedGalleryPhotoId(e.target.value)}
-                        className="w-full px-3 py-2 rounded-lg text-xs bg-[var(--bg-alabaster)] border border-[var(--border-hairline)]"
-                      >
-                        {gallery.map((g) => (
-                          <option key={g.id} value={g.id}>
-                            {g.estate} — {g.title}
-                          </option>
-                        ))}
-                      </select>
-                      {(() => {
-                        const activeGal = gallery.find((g) => g.id === (selectedGalleryPhotoId || gallery[0]?.id));
-                        return activeGal ? (
-                          <PhotoUploadControl
-                            targetType="lookbook"
-                            targetId={activeGal.id}
-                            currentUrl={activeGal.uploadedImageUrl}
-                            label={`Lookbook Photo (${activeGal.estate})`}
-                            onUploaded={() => {
-                              notify(`Updated lookbook photo for ${activeGal.estate}.`);
-                              onCatalogUpdated?.();
-                            }}
-                          />
-                        ) : null;
-                      })()}
-                    </>
-                  ) : (
-                    <div className="rounded-lg border border-dashed border-[var(--border-hairline)] p-4 text-xs text-[var(--ink-muted)]">
-                      No lookbook entries yet. Upload 2+ photos via the WhatsApp Bot above to create one.
-                    </div>
-                  )}
-                </div>
-              </div>
+                <input
+                  type="checkbox"
+                  checked={flags.enableStaffLeadLogging}
+                  onChange={() => handleToggleFlag('enableStaffLeadLogging')}
+                  className="w-5 h-5 accent-[var(--cta-emerald)] cursor-pointer"
+                />
+              </label>
             </div>
-          </div>
-        )}
+          </section>
 
-        {/* TAB 5: Live System Health & QA Integrity Diagnostics */}
-        {tab === 'qa' && (
-          <div className="rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-linen)] p-6 space-y-5">
-            <div className="flex flex-wrap items-center justify-between gap-4">
-              <div>
-                <h2 className="font-serif-editorial text-2xl font-semibold">
-                  System Health & Live QA Integrity Suite
-                </h2>
-                <p className="text-xs text-[var(--ink-secondary)] mt-1">
-                  Executes live backend assertions for 280cm/140cm math, 10x concurrent roll locking, 5x Daraja webhook replay idempotency, and AI fallback.
-                </p>
-              </div>
-              <button
-                type="button"
-                disabled={qaRunning}
-                onClick={runQaDiagnostics}
-                className="px-5 py-2.5 rounded-lg text-xs font-semibold bg-[var(--cta-emerald)] text-white hover:bg-[var(--cta-emerald-hover)] inline-flex items-center gap-2 cursor-pointer"
-              >
-                <FlaskConical className="w-4 h-4" />
-                {qaRunning ? 'Running Integrity Suite...' : 'Run Live Integrity Checks'}
+          <section className="rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-linen)] p-6 space-y-4">
+            <h2 className="font-serif-editorial text-2xl font-semibold text-[var(--ink-primary)]">
+              Optional Add-On Toggles
+            </h2>
+            {[
+              {
+                key: 'enableWhatsappAdminBot' as const,
+                title: 'Admin WhatsApp AI Bot',
+                desc: 'Lets authorized Admin SIMs update measures, prices, progress photos, and payments via WhatsApp.',
+              },
+              {
+                key: 'enableDarajaStk' as const,
+                title: 'Daraja Automated STK Push',
+                desc: 'Enable live Safaricom STK push prompts when Daraja credentials are configured.',
+              },
+              {
+                key: 'enableWholesaleCredit' as const,
+                title: 'Wholesale 14-Day Credit',
+                desc: 'Shows credit limits and bill-to-credit option in the Wholesale Portal.',
+              },
+              {
+                key: 'enableFundiWorkbench' as const,
+                title: 'Fundi QR Tailoring',
+                desc: 'Enables /fundi job ticket screens and tailoring proof uploads.',
+              },
+              {
+                key: 'enableExecutiveVault' as const,
+                title: 'Executive Vault (/executive)',
+                desc: 'Enables the optional daily summary vault and setup guide for the owner.',
+              },
+            ].map((item) => (
+              <label key={item.key} className="flex items-center justify-between gap-4 cursor-pointer">
+                <div>
+                  <p className="text-sm font-medium text-[var(--ink-primary)]">{item.title}</p>
+                  <p className="text-xs text-[var(--ink-secondary)]">{item.desc}</p>
+                </div>
+                <input
+                  type="checkbox"
+                  checked={flags[item.key]}
+                  onChange={() => handleToggleFlag(item.key)}
+                  className="w-5 h-5 accent-[var(--cta-emerald)] cursor-pointer"
+                />
+              </label>
+            ))}
+          </section>
+        </div>
+      )}
+
+      {/* Modal: Mark Paid */}
+      {payingOrder && (
+        <div className="fixed inset-0 z-50 bg-black/45 flex items-center justify-center p-4">
+          <form
+            onSubmit={handleMarkPaid}
+            className="w-full max-w-md rounded-xl bg-[var(--bg-alabaster)] border border-[var(--border-strong)] p-6 space-y-4 shadow-xl"
+          >
+            <div className="flex items-center justify-between">
+              <h3 className="font-serif-editorial text-2xl font-semibold">
+                Mark Paid ({payingOrder.orderCode})
+              </h3>
+              <button type="button" onClick={() => setPayingOrder(null)} className="cursor-pointer">
+                <X className="w-5 h-5" />
               </button>
             </div>
-
-            {qaResult && (
-              <div className="space-y-3">
-                <div className="p-3.5 rounded-lg bg-[var(--cta-emerald-soft)] border border-[var(--cta-emerald)] text-xs font-semibold text-[var(--cta-emerald)]">
-                  {qaResult.allPassed
-                    ? `All ${qaResult.checks.length} critical system invariants PASSED at ${new Date(qaResult.ranAt).toLocaleTimeString()}`
-                    : 'One or more checks failed'}
-                </div>
-                <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                  {qaResult.checks.map((c) => (
-                    <div
-                      key={c.name}
-                      className="p-4 rounded-xl bg-[var(--bg-alabaster)] border border-[var(--border-hairline)] space-y-1.5"
-                    >
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="font-mono-code text-[11px] text-[var(--ink-muted)]">{c.category}</span>
-                        <span
-                          className={`text-xs font-semibold ${
-                            c.passed ? 'text-[var(--cta-emerald)]' : 'text-[var(--status-crimson)]'
-                          }`}
-                        >
-                          {c.passed ? 'PASS' : 'FAIL'} · {c.durationMs}ms
-                        </span>
-                      </div>
-                      <p className="text-sm font-semibold text-[var(--ink-primary)]">{c.name}</p>
-                      <p className="text-xs text-[var(--ink-secondary)] font-mono-code">{c.detail}</p>
-                    </div>
-                  ))}
-                </div>
-              </div>
-            )}
-          </div>
-        )}
-      </div>
-
-      {/* 8:00 PM EAT Daily Owner Pulse Digest Modal */}
-      {showPulseModal && (
-        <div
-          className="fixed inset-0 z-50 bg-black/55 backdrop-blur-xs flex items-center justify-center p-4"
-          role="dialog"
-          aria-modal="true"
-        >
-          <div className="w-full max-w-md rounded-xl bg-[var(--bg-alabaster)] border border-[var(--border-strong)] p-6 space-y-4 shadow-2xl">
-            <h3 className="font-serif-editorial text-2xl font-semibold">8:00 PM EAT Owner WhatsApp Pulse</h3>
-            <pre className="p-4 rounded-lg bg-[#161412] text-[#F7F4EF] text-xs font-mono-code whitespace-pre-wrap leading-relaxed">
-              {data.pulseDigest.whatsappDigestText}
-            </pre>
-            <div className="flex justify-end">
-              <button
-                type="button"
-                onClick={() => setShowPulseModal(false)}
-                className="px-4 py-2 rounded-lg text-xs font-semibold bg-[var(--ink-primary)] text-white cursor-pointer"
+            <label className="block text-xs font-medium text-[var(--ink-secondary)]">
+              Amount Received (KES)
+              <input
+                type="number"
+                required
+                min={1}
+                value={payAmount}
+                onChange={(e) => setPayAmount(e.target.value)}
+                className="mt-1 w-full px-3.5 py-2.5 rounded-lg text-sm font-mono-code bg-[var(--bg-linen)] border border-[var(--border-hairline)]"
+              />
+            </label>
+            <label className="block text-xs font-medium text-[var(--ink-secondary)]">
+              Payment Method
+              <select
+                value={payMethod}
+                onChange={(e) => setPayMethod(e.target.value as 'mpesa' | 'cash' | 'rtgs')}
+                className="mt-1 w-full px-3.5 py-2.5 rounded-lg text-sm bg-[var(--bg-linen)] border border-[var(--border-hairline)]"
               >
-                Close Digest
+                <option value="mpesa">M-Pesa Till / Paybill</option>
+                <option value="cash">Cash</option>
+                <option value="rtgs">Bank Transfer</option>
+              </select>
+            </label>
+            <label className="block text-xs font-medium text-[var(--ink-secondary)]">
+              Receipt Reference (Optional)
+              <input
+                type="text"
+                value={payReceipt}
+                onChange={(e) => setPayReceipt(e.target.value)}
+                placeholder="e.g. SK94H2P10"
+                className="mt-1 w-full px-3.5 py-2.5 rounded-lg text-sm font-mono-code bg-[var(--bg-linen)] border border-[var(--border-hairline)]"
+              />
+            </label>
+            <button
+              type="submit"
+              disabled={payBusy}
+              className="w-full py-2.5 rounded-lg text-sm font-semibold bg-[var(--cta-emerald)] text-white hover:bg-[var(--cta-emerald-hover)] disabled:opacity-50 cursor-pointer"
+            >
+              {payBusy ? 'Recording...' : 'Save Payment Receipt'}
+            </button>
+          </form>
+        </div>
+      )}
+
+      {/* Modal: Waybill / Delivery Note */}
+      {waybillOrder && (
+        <div className="fixed inset-0 z-50 bg-black/45 flex items-center justify-center p-4">
+          <form
+            onSubmit={handleSaveWaybill}
+            className="w-full max-w-md rounded-xl bg-[var(--bg-alabaster)] border border-[var(--border-strong)] p-6 space-y-4 shadow-xl"
+          >
+            <div className="flex items-center justify-between">
+              <h3 className="font-serif-editorial text-2xl font-semibold">
+                Delivery Note ({waybillOrder.orderCode})
+              </h3>
+              <button type="button" onClick={() => setWaybillOrder(null)} className="cursor-pointer">
+                <X className="w-5 h-5" />
               </button>
             </div>
-          </div>
+            <label className="block text-xs font-medium text-[var(--ink-secondary)]">
+              Rider / Bus Company
+              <input
+                type="text"
+                required
+                value={wbCompany}
+                onChange={(e) => setWbCompany(e.target.value)}
+                className="mt-1 w-full px-3.5 py-2 rounded-lg text-sm bg-[var(--bg-linen)] border border-[var(--border-hairline)]"
+              />
+            </label>
+            <div className="grid grid-cols-2 gap-3">
+              <label className="block text-xs font-medium text-[var(--ink-secondary)]">
+                Destination
+                <input
+                  type="text"
+                  required
+                  value={wbDestination}
+                  onChange={(e) => setWbDestination(e.target.value)}
+                  className="mt-1 w-full px-3 py-2 rounded-lg text-sm bg-[var(--bg-linen)] border border-[var(--border-hairline)]"
+                />
+              </label>
+              <label className="block text-xs font-medium text-[var(--ink-secondary)]">
+                Number Plate
+                <input
+                  type="text"
+                  required
+                  value={wbPlate}
+                  onChange={(e) => setWbPlate(e.target.value)}
+                  placeholder="KDM 482Q"
+                  className="mt-1 w-full px-3 py-2 rounded-lg text-sm font-mono-code bg-[var(--bg-linen)] border border-[var(--border-hairline)]"
+                />
+              </label>
+            </div>
+            <div className="grid grid-cols-2 gap-3">
+              <label className="block text-xs font-medium text-[var(--ink-secondary)]">
+                Driver / Rider Phone
+                <input
+                  type="tel"
+                  required
+                  value={wbDriverPhone}
+                  onChange={(e) => setWbDriverPhone(e.target.value)}
+                  placeholder="0722654321"
+                  className="mt-1 w-full px-3 py-2 rounded-lg text-sm font-mono-code bg-[var(--bg-linen)] border border-[var(--border-hairline)]"
+                />
+              </label>
+              <label className="block text-xs font-medium text-[var(--ink-secondary)]">
+                Waybill Code
+                <input
+                  type="text"
+                  value={wbCode}
+                  onChange={(e) => setWbCode(e.target.value)}
+                  placeholder="WB-8821"
+                  className="mt-1 w-full px-3 py-2 rounded-lg text-sm font-mono-code bg-[var(--bg-linen)] border border-[var(--border-hairline)]"
+                />
+              </label>
+            </div>
+            <button
+              type="submit"
+              disabled={wbBusy}
+              className="w-full py-2.5 rounded-lg text-sm font-semibold bg-[var(--ink-primary)] text-[var(--ink-on-dark)] hover:bg-[#2F2A26] disabled:opacity-50 cursor-pointer"
+            >
+              {wbBusy ? 'Saving...' : 'Save & Update Tracking Link'}
+            </button>
+          </form>
+        </div>
+      )}
+
+      {/* Modal: Add New Curtain */}
+      {addOpen && (
+        <div className="fixed inset-0 z-50 bg-black/45 flex items-center justify-center p-4">
+          <form
+            onSubmit={handleAddFabric}
+            className="w-full max-w-md rounded-xl bg-[var(--bg-alabaster)] border border-[var(--border-strong)] p-6 space-y-4 shadow-xl"
+          >
+            <div className="flex items-center justify-between">
+              <h3 className="font-serif-editorial text-2xl font-semibold">Add New Curtain</h3>
+              <button type="button" onClick={() => setAddOpen(false)} className="cursor-pointer">
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+            <label className="block text-xs font-medium text-[var(--ink-secondary)]">
+              Fabric Name
+              <input
+                type="text"
+                required
+                value={newName}
+                onChange={(e) => setNewName(e.target.value)}
+                placeholder="Ottoman Velvet Warm Sand"
+                className="mt-1 w-full px-3.5 py-2 rounded-lg text-sm bg-[var(--bg-linen)] border border-[var(--border-hairline)]"
+              />
+            </label>
+            <div className="grid grid-cols-2 gap-3">
+              <label className="block text-xs font-medium text-[var(--ink-secondary)]">
+                SKU Code
+                <input
+                  type="text"
+                  required
+                  value={newSku}
+                  onChange={(e) => setNewSku(e.target.value)}
+                  placeholder="TRK-405"
+                  className="mt-1 w-full px-3 py-2 rounded-lg text-sm font-mono-code bg-[var(--bg-linen)] border border-[var(--border-hairline)]"
+                />
+              </label>
+              <label className="block text-xs font-medium text-[var(--ink-secondary)]">
+                Width
+                <select
+                  value={newRollWidth}
+                  onChange={(e) => setNewRollWidth(e.target.value as '140' | '280' | '300')}
+                  className="mt-1 w-full px-3 py-2 rounded-lg text-sm bg-[var(--bg-linen)] border border-[var(--border-hairline)]"
+                >
+                  <option value="280">280cm Wide</option>
+                  <option value="300">300cm Extra Wide</option>
+                  <option value="140">140cm Standard</option>
+                </select>
+              </label>
+            </div>
+            <label className="block text-xs font-medium text-[var(--ink-secondary)]">
+              Category
+              <select
+                value={newCategory}
+                onChange={(e) => setNewCategory(e.target.value as typeof newCategory)}
+                className="mt-1 w-full px-3 py-2 rounded-lg text-sm bg-[var(--bg-linen)] border border-[var(--border-hairline)]"
+              >
+                <option value="main_curtain">Main Curtain</option>
+                <option value="sheer">Sheer</option>
+                <option value="blackout_lining">Blackout Lining</option>
+                <option value="blinds">Blinds</option>
+              </select>
+            </label>
+            <div className="grid grid-cols-2 gap-3">
+              <label className="block text-xs font-medium text-[var(--ink-secondary)]">
+                Retail (KES/m)
+                <input
+                  type="number"
+                  required
+                  min={100}
+                  value={newRetail}
+                  onChange={(e) => setNewRetail(e.target.value)}
+                  className="mt-1 w-full px-3 py-2 rounded-lg text-sm font-mono-code bg-[var(--bg-linen)] border border-[var(--border-hairline)]"
+                />
+              </label>
+              <label className="block text-xs font-medium text-[var(--ink-secondary)]">
+                Wholesale (KES/m)
+                <input
+                  type="number"
+                  required
+                  min={100}
+                  value={newWholesale}
+                  onChange={(e) => setNewWholesale(e.target.value)}
+                  className="mt-1 w-full px-3 py-2 rounded-lg text-sm font-mono-code bg-[var(--bg-linen)] border border-[var(--border-hairline)]"
+                />
+              </label>
+            </div>
+            <div className="grid grid-cols-2 gap-3">
+              <label className="block text-xs font-medium text-[var(--ink-secondary)]">
+                Roll Length (m)
+                <input
+                  type="number"
+                  required
+                  min={5}
+                  max={200}
+                  value={newRollLength}
+                  onChange={(e) => setNewRollLength(e.target.value)}
+                  className="mt-1 w-full px-3 py-2 rounded-lg text-sm font-mono-code bg-[var(--bg-linen)] border border-[var(--border-hairline)]"
+                />
+              </label>
+              <label className="block text-xs font-medium text-[var(--ink-secondary)]">
+                Initial Rolls
+                <input
+                  type="number"
+                  required
+                  min={1}
+                  max={50}
+                  value={newRollCount}
+                  onChange={(e) => setNewRollCount(e.target.value)}
+                  className="mt-1 w-full px-3 py-2 rounded-lg text-sm font-mono-code bg-[var(--bg-linen)] border border-[var(--border-hairline)]"
+                />
+              </label>
+            </div>
+            <button
+              type="submit"
+              disabled={newBusy}
+              className="w-full py-2.5 rounded-lg text-sm font-semibold bg-[var(--cta-emerald)] text-white hover:bg-[var(--cta-emerald-hover)] disabled:opacity-50 cursor-pointer"
+            >
+              {newBusy ? 'Adding...' : 'Add Curtain to Storefront'}
+            </button>
+          </form>
+        </div>
+      )}
+      {/* Modal: Convert Quote (#QT-XXXX) -> Order */}
+      {convertingLead && (
+        <div className="fixed inset-0 z-50 bg-black/45 flex items-center justify-center p-4">
+          <form
+            onSubmit={handleConvertLead}
+            className="w-full max-w-md rounded-xl bg-[var(--bg-alabaster)] border border-[var(--border-strong)] p-6 space-y-4 shadow-xl"
+          >
+            <div className="flex items-center justify-between">
+              <h3 className="font-serif-editorial text-2xl font-semibold">
+                Create Order ({convertingLead.leadCode})
+              </h3>
+              <button type="button" onClick={() => setConvertingLead(null)} className="cursor-pointer">
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+            <p className="text-xs text-[var(--ink-secondary)]">
+              {convertingLead.customerName || 'Client'} | {convertingLead.estate || 'Nairobi'}
+            </p>
+            <div className="grid grid-cols-2 gap-3">
+              <label className="block text-xs font-medium text-[var(--ink-secondary)]">
+                Total Agreed (KES)
+                <input
+                  type="number"
+                  required
+                  min={100}
+                  value={convTotal}
+                  onChange={(e) => setConvTotal(e.target.value)}
+                  className="mt-1 w-full px-3 py-2 rounded-lg text-sm font-mono-code bg-[var(--bg-linen)] border border-[var(--border-hairline)]"
+                />
+              </label>
+              <label className="block text-xs font-medium text-[var(--ink-secondary)]">
+                Deposit Paid (KES)
+                <input
+                  type="number"
+                  required
+                  min={0}
+                  value={convDeposit}
+                  onChange={(e) => setConvDeposit(e.target.value)}
+                  className="mt-1 w-full px-3 py-2 rounded-lg text-sm font-mono-code bg-[var(--bg-linen)] border border-[var(--border-hairline)]"
+                />
+              </label>
+            </div>
+            <label className="block text-xs font-medium text-[var(--ink-secondary)]">
+              Payment Method
+              <select
+                value={convMethod}
+                onChange={(e) => setConvMethod(e.target.value as 'mpesa' | 'cash' | 'rtgs')}
+                className="mt-1 w-full px-3.5 py-2.5 rounded-lg text-sm bg-[var(--bg-linen)] border border-[var(--border-hairline)]"
+              >
+                <option value="mpesa">M-Pesa Till / Paybill</option>
+                <option value="cash">Cash</option>
+                <option value="rtgs">Bank Transfer</option>
+              </select>
+            </label>
+            <label className="block text-xs font-medium text-[var(--ink-secondary)]">
+              Receipt Reference (Optional)
+              <input
+                type="text"
+                value={convReceipt}
+                onChange={(e) => setConvReceipt(e.target.value)}
+                placeholder="e.g. SK94H2P10"
+                className="mt-1 w-full px-3.5 py-2.5 rounded-lg text-sm font-mono-code bg-[var(--bg-linen)] border border-[var(--border-hairline)]"
+              />
+            </label>
+            <button
+              type="submit"
+              disabled={convBusy}
+              className="w-full py-2.5 rounded-lg text-sm font-semibold bg-[var(--cta-emerald)] text-white hover:bg-[var(--cta-emerald-hover)] disabled:opacity-50 cursor-pointer"
+            >
+              {convBusy ? 'Creating...' : 'Confirm Payment & Create Order'}
+            </button>
+          </form>
+        </div>
+      )}
+
+      {/* Modal: Update Order Details (Measures, Stage, Delivery Note, Photo) */}
+      {editingOrder && (
+        <div className="fixed inset-0 z-50 bg-black/45 flex items-center justify-center p-4">
+          <form
+            onSubmit={handleSaveOrderDetails}
+            className="w-full max-w-lg rounded-xl bg-[var(--bg-alabaster)] border border-[var(--border-strong)] p-6 space-y-4 shadow-xl max-h-[90vh] overflow-y-auto"
+          >
+            <div className="flex items-center justify-between">
+              <h3 className="font-serif-editorial text-2xl font-semibold">
+                Update {editingOrder.orderCode}
+              </h3>
+              <button type="button" onClick={() => setEditingOrder(null)} className="cursor-pointer">
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+            <label className="block text-xs font-medium text-[var(--ink-secondary)]">
+              Order Stage
+              <select
+                value={editStatus}
+                onChange={(e) => setEditStatus(e.target.value as Order['status'])}
+                className="mt-1 w-full px-3.5 py-2.5 rounded-lg text-sm bg-[var(--bg-linen)] border border-[var(--border-hairline)]"
+              >
+                <option value="visit_booked">Booked</option>
+                <option value="measured">Measured</option>
+                <option value="cutting">Cutting</option>
+                <option value="tailoring">Sewing</option>
+                <option value="qc_ready">Ready</option>
+                <option value="dispatched">Out for Delivery</option>
+                <option value="installed">Delivered</option>
+              </select>
+            </label>
+            <label className="block text-xs font-medium text-[var(--ink-secondary)]">
+              Measured Sizes
+              <input
+                type="text"
+                value={editMeasures}
+                onChange={(e) => setEditMeasures(e.target.value)}
+                placeholder="e.g. Lounge 305x258cm, Master 182x241cm"
+                className="mt-1 w-full px-3.5 py-2.5 rounded-lg text-sm bg-[var(--bg-linen)] border border-[var(--border-hairline)]"
+              />
+            </label>
+            <label className="block text-xs font-medium text-[var(--ink-secondary)]">
+              Delivery / Waybill Note
+              <input
+                type="text"
+                value={editDeliveryNote}
+                onChange={(e) => setEditDeliveryNote(e.target.value)}
+                placeholder="e.g. Rider John 0722112233 leaving at 2pm"
+                className="mt-1 w-full px-3.5 py-2.5 rounded-lg text-sm bg-[var(--bg-linen)] border border-[var(--border-hairline)]"
+              />
+            </label>
+            <PhotoUploadControl
+              targetType="fundi"
+              targetId={editingOrder.id}
+              currentUrl={editPhotoUrl || undefined}
+              label="Upload Finished Photo (Optional)"
+              onUploaded={(url) => setEditPhotoUrl(url)}
+            />
+            <button
+              type="submit"
+              disabled={editBusy}
+              className="w-full py-2.5 rounded-lg text-sm font-semibold bg-[var(--ink-primary)] text-[var(--ink-on-dark)] hover:bg-[#2F2A26] disabled:opacity-50 cursor-pointer"
+            >
+              {editBusy ? 'Saving...' : 'Save Order Update'}
+            </button>
+          </form>
         </div>
       )}
     </div>

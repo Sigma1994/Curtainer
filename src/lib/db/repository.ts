@@ -286,6 +286,23 @@ export class AtelierRepository {
     return { ...order, items };
   }
 
+  getOrderByTrackingTokenOnly(
+    token: string
+  ): (Order & { items: Array<OrderItem & { fabric?: Fabric; roll?: FabricRoll }> }) | undefined {
+    const normalized = token.trim().toLowerCase();
+    if (!normalized) return undefined;
+    const order = this.state.orders.find((o) => o.trackingToken.toLowerCase() === normalized);
+    if (!order) return undefined;
+    const items = this.state.orderItems
+      .filter((oi) => oi.orderId === order.id)
+      .map((oi) => ({
+        ...oi,
+        fabric: this.getFabricById(oi.fabricId),
+        roll: oi.rollId ? this.state.fabricRolls.find((r) => r.id === oi.rollId) : undefined,
+      }));
+    return { ...order, items };
+  }
+
   getOrderById(id: string): Order | undefined {
     return this.state.orders.find((o) => o.id === id);
   }

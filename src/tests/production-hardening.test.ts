@@ -42,14 +42,29 @@ describe('Production hardening, RBAC, webhooks & Cloudinary safeguards', () => {
       ['GET', '/api/admin/telemetry'],
       ['GET', '/api/orders'],
       ['GET', '/api/leads'],
-      ['GET', '/api/fundi/TKT-101'],
       ['POST', '/api/media/upload'],
       ['POST', '/api/whatsapp/admin-command'],
+      ['GET', '/api/admin/staff'],
+      ['PATCH', '/api/shop/settings'],
+      ['POST', '/api/fabrics'],
+      ['GET', '/api/fabrics?all=true'],
     ];
     for (const [method, path] of checks) {
       const res = await fetch(`${baseUrl}${path}`, { method });
       expect(res.status, `${method} ${path} should return 401`).toBe(401);
     }
+
+    // Disabled optional modules return 404 by default
+    const fundiDisabled = await fetch(`${baseUrl}/api/fundi/TKT-101`);
+    expect(fundiDisabled.status).toBe(404);
+    const staffDisabled = await fetch(`${baseUrl}/api/staff/leads`);
+    expect(staffDisabled.status).toBe(404);
+
+    // When Fundi is enabled, unauthenticated requests must return 401
+    db.getShop().featureFlags.enableFundiWorkbench = true;
+    const fundiEnabledNoAuth = await fetch(`${baseUrl}/api/fundi/TKT-101`);
+    expect(fundiEnabledNoAuth.status).toBe(401);
+    db.getShop().featureFlags.enableFundiWorkbench = false;
   });
 
   it('returns iframe-safe security headers and live integration status on /api/health', async () => {

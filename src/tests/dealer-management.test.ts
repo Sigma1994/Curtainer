@@ -20,6 +20,7 @@ let adminToken: string;
 beforeEach(async () => {
   delete process.env.EXECUTIVE_ADMIN_PASSCODE;
   db.reset();
+  db.getShop().featureFlags.enableWholesaleCredit = true;
   resetExecutiveAuthRateLimits();
   const app = createApp();
   await new Promise<void>((resolve) => {
@@ -393,12 +394,41 @@ describe('Admin B2B Wholesale Dealer Management — Comprehensive 30-Test Suite'
     expect(loginRes.status).toBe(200);
     const loginData = await loginRes.json();
     expect(loginData.dealer.id).toBe(dealer.id);
+    expect(typeof loginData.dealerToken).toBe('string');
     expect(loginData.fabrics.length).toBeGreaterThan(0);
+
+    const dealerAuthHeader = { Authorization: `Bearer ${loginData.dealerToken}` };
+
+    // 2b. Unauthenticated RFQ rejected with 401
+    const rfqUnauth = await fetch(`${baseUrl}/api/wholesale/rfq`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        dealerUserId: dealer.id,
+        lines: [{ fabricId: 'fab-trk-104', rollsCount: 1, metersPerRoll: 30 }],
+        carrierHub: 'Guardian Angel - Eldoret',
+        paymentMethod: 'credit_14d',
+      }),
+    });
+    expect(rfqUnauth.status).toBe(401);
+
+    // 2c. Cross-dealer impersonation rejected with 403
+    const rfqImpersonate = await fetch(`${baseUrl}/api/wholesale/rfq`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', ...dealerAuthHeader },
+      body: JSON.stringify({
+        dealerUserId: 'u-b2b-1',
+        lines: [{ fabricId: 'fab-trk-104', rollsCount: 1, metersPerRoll: 30 }],
+        carrierHub: 'Guardian Angel - Eldoret',
+        paymentMethod: 'credit_14d',
+      }),
+    });
+    expect(rfqImpersonate.status).toBe(403);
 
     // 3. RFQ for 1 roll of TRK-104 (1 * 30 * 1120 = 33,600) exceeds 20,000 limit -> rejected
     const rfqFail = await fetch(`${baseUrl}/api/wholesale/rfq`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: { 'Content-Type': 'application/json', ...dealerAuthHeader },
       body: JSON.stringify({
         dealerUserId: dealer.id,
         lines: [{ fabricId: 'fab-trk-104', rollsCount: 1, metersPerRoll: 30 }],
@@ -421,7 +451,7 @@ describe('Admin B2B Wholesale Dealer Management — Comprehensive 30-Test Suite'
     // 5. Same RFQ now succeeds!
     const rfqOk = await fetch(`${baseUrl}/api/wholesale/rfq`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: { 'Content-Type': 'application/json', ...dealerAuthHeader },
       body: JSON.stringify({
         dealerUserId: dealer.id,
         lines: [{ fabricId: 'fab-trk-104', rollsCount: 1, metersPerRoll: 30 }],

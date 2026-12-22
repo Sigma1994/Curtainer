@@ -55,8 +55,12 @@ export function requireStaffRole(allowedRoles: StaffRole[]) {
         email: decoded.email ?? '',
         fullName: decoded.name ?? decoded.email ?? 'Staff User',
       });
-      if (!profile.isActive) {
-        res.status(403).json({ error: 'Your staff account has been suspended.' });
+      if (!profile.isActive || profile.role === 'pending') {
+        const message =
+          profile.role === 'pending'
+            ? 'Your account is pending approval from the shop owner.'
+            : 'Your staff account has been suspended.';
+        res.status(403).json({ error: message });
         return;
       }
       if (!allowedRoles.includes(profile.role)) {
@@ -70,6 +74,40 @@ export function requireStaffRole(allowedRoles: StaffRole[]) {
       res.status(401).json({ error: 'Invalid or expired sign-in token.' });
     }
   };
+}
+
+/**
+ * Optional staff authentication helper for routes that serve public clients after
+ * verification while letting signed-in staff bypass extra client prompts.
+ */
+export async function tryVerifyStaffBearer(req: Request, allowedRoles: StaffRole[] = ['owner', 'staff', 'fundi']): Promise<StaffProfile | null> {
+  const token = extractBearer(req);
+  if (!token) return null;
+
+  if (verifyExecutiveSessionToken(token)) {
+    if (!allowedRoles.includes('owner')) return null;
+    return {
+      id: 0,
+      uid: 'executive-owner',
+      email: 'owner@al-noor.local',
+      fullName: 'Atelier Owner',
+      role: 'owner',
+      isActive: true,
+    };
+  }
+
+  try {
+    const decoded = await adminAuth.verifyIdToken(token);
+    const profile = await getOrCreateStaffUser({
+      uid: decoded.uid,
+      email: decoded.email ?? '',
+      fullName: decoded.name ?? decoded.email ?? 'Staff User',
+    });
+    if (!profile.isActive || !allowedRoles.includes(profile.role)) return null;
+    return profile;
+  } catch {
+    return null;
+  }
 }
 
 /**

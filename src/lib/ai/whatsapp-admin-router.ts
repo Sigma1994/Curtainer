@@ -1,9 +1,11 @@
 import { GoogleGenAI } from '@google/genai';
 import { z } from 'zod';
+import { calculateRoomQuote, type WindowSpecInput } from '../curtain-math.ts';
 import { db, type AtelierRepository } from '../db/repository.ts';
-import type { Fabric } from '../db/types.ts';
+import type { Fabric, OrderStatus } from '../db/types.ts';
 import { buildExecutiveDailySummary } from '../daily-summary.ts';
-import { computeMarketingAttribution, runSlaSweep } from '../leads.ts';
+import { computeMarketingAttribution, convertLeadToOrder, runSlaSweep } from '../leads.ts';
+import { isEnvAllowlistedAdminPhone } from '../integrations/whatsapp-client.ts';
 import { normalizeEastAfricaPhone } from '../phone.ts';
 import { attachCargoWaybill } from '../wholesale.ts';
 import {
@@ -16,6 +18,9 @@ export type AdminBotCommandType =
   | 'ADD_PRODUCT'
   | 'STOCK_CHECK'
   | 'UPDATE_PRICE'
+  | 'UPDATE_MEASURES'
+  | 'UPDATE_ORDER_PROGRESS'
+  | 'MARK_PAID'
   | 'OWNER_PULSE'
   | 'STAFF_PERFORMANCE'
   | 'SLA_SWEEP'
@@ -29,6 +34,9 @@ export const AdminIntentSchema = z.object({
   intent: z.enum([
     'ADD_PRODUCT',
     'UPDATE_PRICE',
+    'UPDATE_MEASURES',
+    'UPDATE_ORDER_PROGRESS',
+    'MARK_PAID',
     'STOCK_CHECK',
     'OWNER_PULSE',
     'STAFF_PERFORMANCE',
@@ -44,6 +52,10 @@ export const AdminIntentSchema = z.object({
   newPriceKes: z.number().int().positive().nullable().optional(),
   priceDeltaKes: z.number().int().nullable().optional(),
   orderCode: z.string().nullable().optional(),
+  leadCode: z.string().nullable().optional(),
+  paymentAmountKes: z.number().int().positive().nullable().optional(),
+  receiptRef: z.string().nullable().optional(),
+  nextStage: z.enum(['cutting', 'tailoring', 'qc_ready', 'installed']).nullable().optional(),
   busCompany: z.string().nullable().optional(),
   plateNumber: z.string().nullable().optional(),
   driverPhone: z.string().nullable().optional(),
@@ -53,13 +65,23 @@ export const AdminIntentSchema = z.object({
 
 export type ClassifiedAdminIntent = z.infer<typeof AdminIntentSchema>;
 
+export interface ParsedWindowMeasure {
+  label: string;
+  widthCm: number;
+  heightCm: number;
+  mainMeters?: number;
+}
+
 export interface AdminConversationSession {
   activeIntent: AdminBotCommandType;
   pendingDraftText?: string;
   pendingImages?: UploadedWhatsAppMedia[];
+  pendingMeasures?: ParsedWindowMeasure[];
   candidateFabricIds?: string[];
   targetFabricId?: string;
   candidateOrderIds?: string[];
+  candidateLeadIds?: string[];
+  candidateTargets?: Array<{ kind: 'order' | 'lead'; id: string; code: string }>;
   targetOrderId?: string;
   updatedAt: string;
 }
@@ -101,6 +123,199 @@ function extractFabricQueryKeyword(text: string): string | null {
   return match ? match[1] : null;
 }
 
+const SWAHILI_ROOM_LABELS: Record<string, string> = {
+  sebule: 'Living Room',
+  sebuleni: 'Living Room',
+  lounge: 'Lounge',
+  living: 'Living Room',
+  chumba: 'Bedroom',
+  chumbani: 'Bedroom',
+  bedroom: 'Bedroom',
+  master: 'Master',
+  jiko: 'Kitchen',
+  jikoni: 'Kitchen',
+  kitchen: 'Kitchen',
+  dining: 'Dining',
+  office: 'Office',
+  balcony: 'Balcony',
+};
+
+function normalizeRoomLabel(raw: string): string {
+  const cleaned = raw.trim().replace(/^[:,\s-]+|[:,\s-]+$/g, '');
+  if (!cleaned) return 'Window';
+  const words = cleaned.split(/\s+/).filter((w) => !/^(measures?|measurements?|vipimo|measured|sizes?|for|order|quote|update)$/i.test(w));
+  const mapped = words.map((w) => {
+    const low = w.toLowerCase();
+    return SWAHILI_ROOM_LABELS[low] ?? w.charAt(0).toUpperCase() + w.slice(1).toLowerCase();
+  });
+  return mapped.join(' ').trim() || 'Window';
+}
+
+export function parseMeasurementsFromText(text: string): {
+  windows: ParsedWindowMeasure[];
+  rejected: string[];
+} {
+  // Strip target order/quote codes and leading command verbs so they don't confuse labels
+  const cleaned = text
+    .replace(/#?(?:ORD|QT)-\d{4}\b\s*:?\s*/gi, ' ')
+    .replace(/\b(update\s+)?(measures?|measurements?|vipimo|measured|sizes?)\s*:?\s*/gi, ' ');
+
+  const clauses = cleaned
+    .split(/[,;\n]+/)
+    .map((s) => s.replace(/^[:\s-]+/, '').trim())
+    .filter(Boolean);
+
+  const windows: ParsedWindowMeasure[] = [];
+  const rejected: string[] = [];
+
+  for (const clause of clauses) {
+    const m = clause.match(
+      /^([A-Za-z][A-Za-z0-9\s/-]{0,28}?)?\s*(\d{1,4}(?:\.\d{1,2})?)\s*(cm|m)?\s*(?:[x×*]|by|kwa)\s*(\d{1,4}(?:\.\d{1,2})?)\s*(cm|m)?\b/i
+    );
+    if (!m) continue;
+    const rawLabel = m[1] || `Window ${windows.length + 1}`;
+    let w = parseFloat(m[2]);
+    const wUnit = (m[3] || '').toLowerCase();
+    let h = parseFloat(m[4]);
+    const hUnit = (m[5] || '').toLowerCase();
+
+    if (wUnit === 'm' || hUnit === 'm' || (wUnit !== 'cm' && hUnit !== 'cm' && w <= 12 && h <= 12)) {
+      w = Math.round(w * 100);
+      h = Math.round(h * 100);
+    } else {
+      w = Math.round(w);
+      h = Math.round(h);
+    }
+
+    if (w < 30 || w > 1200 || h < 30 || h > 1200) {
+      rejected.push(`${rawLabel.trim()}: ${w}×${h}cm (must be 30–1200cm)`);
+      continue;
+    }
+
+    windows.push({
+      label: normalizeRoomLabel(rawLabel),
+      widthCm: w,
+      heightCm: h,
+    });
+  }
+
+  return { windows, rejected };
+}
+
+function mapProgressStageFromText(text: string): 'cutting' | 'tailoring' | 'qc_ready' | 'installed' {
+  const lower = text.toLowerCase();
+  if (/\b(installed|delivered|done\s+installing|fitted)\b/.test(lower)) return 'installed';
+  if (/\b(ready\s+for\s+install(?:ation)?|mark\s+ready|finished\s+sewing|sewing\s+done|tailoring\s+complete|fundi\s+finished|fundi\s+done|qc\s*ready)\b/.test(lower)) {
+    return 'qc_ready';
+  }
+  if (/\b(sewing|tailoring|stitching)\b/.test(lower)) return 'tailoring';
+  return 'cutting';
+}
+
+function applyMeasuresToOrderOrLead(
+  target: { kind: 'order' | 'lead'; id: string },
+  windows: ParsedWindowMeasure[],
+  images: UploadedWhatsAppMedia[] | undefined,
+  repo: AtelierRepository
+): { ok: true; replyText: string } | { ok: false; replyText: string } {
+  const shop = repo.getShop();
+  const nowIso = new Date().toISOString();
+
+  if (target.kind === 'order') {
+    const order = repo.getOrderById(target.id);
+    if (!order) return { ok: false, replyText: 'Order not found.' };
+    const existingItems = repo.listOrderItems().filter((oi) => oi.orderId === order.id);
+
+    const specWindows: WindowSpecInput[] = windows.map((w, idx) => {
+      const matchedItem = existingItems[idx];
+      const matchedFab = matchedItem ? repo.getFabricById(matchedItem.fabricId) : undefined;
+      return {
+        id: `meas-${idx}-${Date.now()}`,
+        label: w.label,
+        fabricId: matchedFab?.id ?? 'fab-trk-104',
+        fabricSku: matchedFab?.sku ?? 'TRK-104',
+        rollWidthCm: matchedFab?.rollWidthCm ?? 280,
+        retailPriceKes: matchedFab?.retailPriceKes ?? 1850,
+        widthCm: w.widthCm,
+        heightCm: w.heightCm,
+        fullness: matchedItem?.fullness ?? 2.5,
+        pleatStyle: matchedItem?.pleatStyle ?? 'ripple_wave',
+        hardwareType: matchedItem?.hardwareType ?? 'ceiling_track',
+        includeSheer: matchedItem?.includeSheer ?? true,
+        includeBlackoutLining: matchedItem?.includeBlackoutLining ?? false,
+      };
+    });
+
+    const quote = calculateRoomQuote(specWindows, shop.pricingRules);
+    const measuredWindows: ParsedWindowMeasure[] = windows.map((w, idx) => ({
+      ...w,
+      mainMeters: quote.perWindow[idx]?.mainMeters ?? 0,
+    }));
+    const totalMeters = measuredWindows.reduce((s, w) => s + (w.mainMeters ?? 0), 0);
+    const summaryText = measuredWindows
+      .map((w) => `${w.label} ${w.widthCm}×${w.heightCm}cm (${(w.mainMeters ?? 0).toFixed(1)}m)`)
+      .join(', ');
+
+    order.measuredWindows = measuredWindows;
+    order.measuredSummary = `${summaryText} · Total: ${totalMeters.toFixed(1)}m`;
+    if (order.status === 'visit_booked') {
+      order.status = 'measured';
+    }
+
+    const firstImgUrl = images?.[0]?.dataUrl;
+    order.milestonePhotos.push({
+      stage: order.status,
+      label: 'Measurements Updated',
+      url: firstImgUrl || 'svg://measured-kilimani',
+      timestamp: nowIso,
+      note: order.measuredSummary,
+    });
+
+    return {
+      ok: true,
+      replyText: `Saved measures for ${order.orderCode}: ${summaryText} · Total: ${totalMeters.toFixed(1)}m · Stage: ${order.status.toUpperCase()} · Tracker: /track/${order.trackingToken}`,
+    };
+  }
+
+  const lead = repo.getLeadById(target.id);
+  if (!lead) return { ok: false, replyText: 'Quote lead not found.' };
+
+  const defaultFab = repo.getFabricBySku('TRK-104') ?? repo.listFabrics(true)[0];
+  const specWindows: WindowSpecInput[] = windows.map((w, idx) => ({
+    id: `lead-meas-${idx}-${Date.now()}`,
+    label: w.label,
+    fabricId: defaultFab?.id ?? 'fab-trk-104',
+    fabricSku: defaultFab?.sku ?? 'TRK-104',
+    rollWidthCm: defaultFab?.rollWidthCm ?? 280,
+    retailPriceKes: defaultFab?.retailPriceKes ?? 1850,
+    widthCm: w.widthCm,
+    heightCm: w.heightCm,
+    fullness: 2.5,
+    pleatStyle: 'ripple_wave',
+    hardwareType: 'ceiling_track',
+    includeSheer: true,
+    includeBlackoutLining: false,
+  }));
+  const quote = calculateRoomQuote(specWindows, shop.pricingRules);
+  const totalMeters = quote.perWindow.reduce((s, pw) => s + pw.mainMeters, 0);
+  const summaryText = windows
+    .map((w, idx) => `${w.label} ${w.widthCm}×${w.heightCm}cm (${(quote.perWindow[idx]?.mainMeters ?? 0).toFixed(1)}m)`)
+    .join(', ');
+
+  lead.measuredSummary = `${summaryText} · Total: ${totalMeters.toFixed(1)}m`;
+  lead.estimatorSnapshot = {
+    ...lead.estimatorSnapshot,
+    windows: windows.map((w, idx) => ({ ...w, mainMeters: quote.perWindow[idx]?.mainMeters ?? 0 })),
+  };
+  lead.estMinKes = quote.minEstimateKes;
+  lead.estMaxKes = quote.maxEstimateKes;
+
+  return {
+    ok: true,
+    replyText: `Saved measures for ${lead.leadCode}: ${summaryText} · Total: ${totalMeters.toFixed(1)}m · Updated estimate: KES ${lead.estMinKes.toLocaleString()}–${lead.estMaxKes.toLocaleString()}`,
+  };
+}
+
 export function deterministicClassifyAdminIntent(
   text: string,
   hasImages = false
@@ -110,6 +325,7 @@ export function deterministicClassifyAdminIntent(
   const skuMatch = trimmed.match(/\b([A-Z]{2,4}-\d{2,4})\b/i);
   const textWithoutSku = skuMatch ? trimmed.replace(skuMatch[0], '') : trimmed;
   const ordMatch = trimmed.match(/#?(ORD-\d{4})\b/i);
+  const qtMatch = trimmed.match(/#?(QT-\d{4})\b/i);
   const plateMatch = trimmed.match(/\b(K[A-Z]{2}\s*\d{3}[A-Z])\b/i);
   const phoneMatch = trimmed.match(/\b((?:\+?254|0)[71]\d{8})\b/);
   const fabricQuery = extractFabricQueryKeyword(trimmed);
@@ -135,9 +351,55 @@ export function deterministicClassifyAdminIntent(
     return { intent: 'HELP', confidence: 0.95 };
   }
 
-  // 3. UPDATE_PRICE — anywhere in the sentence!
-  // Matches: "I want to change prices of some curtains", "adjust velvet price", "update TRK-104 1950",
-  // "make blackout 2100", "increase prices by 100", "reprice", "publish TRK-209"
+  // 3. UPDATE_MEASURES — Admin forwards fundi measurements (English & Swahili)
+  const hasMeasureKeyword = /\b(measures?|measurements?|vipimo|measured|sizes?)\b/i.test(lower);
+  const parsedMeas = parseMeasurementsFromText(trimmed);
+  if (
+    hasMeasureKeyword ||
+    (parsedMeas.windows.length > 0 &&
+      (ordMatch || qtMatch || /\b(sebule|chumba|jiko|lounge|master|bedroom|kitchen|dining)\b/i.test(lower)))
+  ) {
+    return {
+      intent: 'UPDATE_MEASURES',
+      orderCode: ordMatch ? ordMatch[1].toUpperCase() : null,
+      leadCode: qtMatch ? qtMatch[1].toUpperCase() : null,
+      confidence: 0.94,
+    };
+  }
+
+  // 3.1 UPDATE_ORDER_PROGRESS — Admin marks sewing done / ready for install / installed (+ optional photo)
+  if (
+    /\b(finished\s+sewing|sewing\s+done|tailoring\s+complete|ready\s+for\s+install(?:ation)?|fundi\s+finished|fundi\s+done|update\s+progress|mark\s+ready|installed)\b/i.test(
+      lower
+    )
+  ) {
+    return {
+      intent: 'UPDATE_ORDER_PROGRESS',
+      orderCode: ordMatch ? ordMatch[1].toUpperCase() : null,
+      nextStage: mapProgressStageFromText(lower),
+      confidence: 0.93,
+    };
+  }
+
+  // 3.2 MARK_PAID — Admin logs deposit / full payment on #QT-XXXX or #ORD-XXXX
+  const amountCandidate = trimmed.replace(/#?(?:ORD|QT)-\d{4}\b/gi, '').match(/\b(\d{3,6})\b/);
+  const receiptMatch = trimmed.match(/\b([A-Z]{2}\d[A-Z0-9]{6,10})\b/);
+  if (
+    /\b(paid|deposit|lipa|payment\s+received)\b/i.test(lower) &&
+    !/\b(how\s+much|today'?s?\s+sales|paid\s+orders|revenue|report|pulse|m-?pesa\s+today)\b/i.test(lower) &&
+    (ordMatch || qtMatch || amountCandidate)
+  ) {
+    return {
+      intent: 'MARK_PAID',
+      orderCode: ordMatch ? ordMatch[1].toUpperCase() : null,
+      leadCode: qtMatch ? qtMatch[1].toUpperCase() : null,
+      paymentAmountKes: amountCandidate ? parseInt(amountCandidate[1], 10) : null,
+      receiptRef: receiptMatch ? receiptMatch[1].toUpperCase() : null,
+      confidence: 0.93,
+    };
+  }
+
+  // 3.3 UPDATE_PRICE — anywhere in the sentence!
   if (
     /\b(change|update|edit|adjust|modify|set|raise|increase|reduce|lower|discount|reprice|publish)\b.*\b(prices?|pricing|bei|kes|cost|rate|curtains?|fabrics?|velvet|linen|sheer|[a-z]{2,4}-\d{2,4})\b/i.test(
       lower
@@ -307,7 +569,7 @@ async function classifyAdminIntentWithGemini(
       const interactionPromise = ai.interactions.create({
         model: 'gemini-4-hydrogen',
         system_instruction:
-          'You are the intent classifier for Al-Noor Atelier Nairobi curtain merchant WhatsApp admin bot. Classify the admin message accurately into one intent: ADD_PRODUCT (adding new curtain arrivals/rolls/photos), UPDATE_PRICE (wanting to change/adjust/edit/publish prices of existing curtains), STOCK_CHECK (checking meters/rolls/inventory/low stock), OWNER_PULSE (daily sales/M-Pesa/revenue/summary), STAFF_PERFORMANCE (asking how salesmen/staff/team are performing or who is doing badly), SLA_SWEEP (explicitly requesting to run SLA sweep or reassign unclaimed leads), ORDER_STATUS (read-only status check of an order like #ORD-8821), DISPATCH_WAYBILL (dispatching cargo/bus waybill), MARKETING_ATTRIBUTION (TikTok/Google/Instagram ROI/channel revenue), CANCEL, or HELP. Return JSON only.',
+          'You are the intent classifier for Al-Noor Atelier Nairobi curtain merchant WhatsApp admin bot. Classify the admin message accurately into one intent: ADD_PRODUCT (adding new curtain arrivals/rolls/photos), UPDATE_PRICE (changing prices of existing curtains), UPDATE_MEASURES (admin recording window measurements/vipimo for an order or quote), UPDATE_ORDER_PROGRESS (admin updating sewing/tailoring/ready/installed status or forwarding a finished photo), MARK_PAID (recording deposit/payment on #QT-XXXX or #ORD-XXXX), STOCK_CHECK (checking meters/rolls/inventory/low stock), OWNER_PULSE (daily sales/M-Pesa/revenue/summary), STAFF_PERFORMANCE (asking how salesmen/staff/team are performing), SLA_SWEEP (running SLA sweep), ORDER_STATUS (read-only status check of an order like #ORD-8821), DISPATCH_WAYBILL (dispatching cargo/bus waybill), MARKETING_ATTRIBUTION (TikTok/Google/Instagram ROI), CANCEL, or HELP. Return JSON only.',
         input: promptPayload,
         store: false,
         generation_config: { thinking_level: 'low' },
@@ -322,6 +584,9 @@ async function classifyAdminIntentWithGemini(
                 enum: [
                   'ADD_PRODUCT',
                   'UPDATE_PRICE',
+                  'UPDATE_MEASURES',
+                  'UPDATE_ORDER_PROGRESS',
+                  'MARK_PAID',
                   'STOCK_CHECK',
                   'OWNER_PULSE',
                   'STAFF_PERFORMANCE',
@@ -338,6 +603,10 @@ async function classifyAdminIntentWithGemini(
               newPriceKes: { type: 'integer' },
               priceDeltaKes: { type: 'integer' },
               orderCode: { type: 'string' },
+              leadCode: { type: 'string' },
+              paymentAmountKes: { type: 'integer' },
+              receiptRef: { type: 'string' },
+              nextStage: { type: 'string', enum: ['cutting', 'tailoring', 'qc_ready', 'installed'] },
               busCompany: { type: 'string' },
               plateNumber: { type: 'string' },
               driverPhone: { type: 'string' },
@@ -463,10 +732,15 @@ export async function handleWhatsAppAdminMessage(
 ): Promise<AdminBotReply> {
   const sessionKey = input.senderPhone ? normalizeEastAfricaPhone(input.senderPhone) : '__default_admin__';
 
-  // 1. Verify owner/salesman authorization when senderPhone is provided
+  // 1. Verify owner/salesman authorization, ADMIN_WHATSAPP_PHONES env allowlist, or shop.adminWhatsappPhones
+  // Fundi SIMs and unknown numbers are strictly denied.
   if (input.senderPhone) {
     const sender = repo.getUserByPhone(sessionKey);
-    if (!sender || (sender.role !== 'owner' && sender.role !== 'salesman')) {
+    const roleAuthorized = Boolean(sender && (sender.role === 'owner' || sender.role === 'salesman'));
+    const envAuthorized = isEnvAllowlistedAdminPhone(sessionKey);
+    const shopAllowlist = repo.getShop().adminWhatsappPhones ?? [];
+    const shopAuthorized = shopAllowlist.includes(sessionKey);
+    if (!roleAuthorized && !envAuthorized && !shopAuthorized) {
       return {
         authorized: false,
         commandType: 'HELP',
@@ -476,6 +750,18 @@ export async function handleWhatsAppAdminMessage(
         replyText: 'Unauthorized number. Only verified Al-Noor Atelier Admin SIMs can manage catalog & orders.',
       };
     }
+  }
+
+  // Respect Admin WhatsApp AI Bot feature flag
+  if (repo.getShop().featureFlags?.enableWhatsappAdminBot === false) {
+    return {
+      authorized: true,
+      commandType: 'HELP',
+      intentStage: 'deterministic_regex_fallback',
+      intentConfidence: 1,
+      awaitingFollowUp: false,
+      replyText: 'Admin WhatsApp AI Bot is currently turned off in Simple Settings.',
+    };
   }
 
   const sessions = getSessionMap(repo);
@@ -670,6 +956,60 @@ export async function handleWhatsAppAdminMessage(
     }
   }
 
+  // 3.7 Active multi-turn UPDATE_MEASURES session follow-up (e.g. "1 Lounge 305x258" or "1")
+  if (existingSession?.activeIntent === 'UPDATE_MEASURES') {
+    const idxMatch = text.match(/^#?(\d{1,2})\b/);
+    const ordM = text.match(/#?(ORD-\d{4})/i);
+    const qtM = text.match(/#?(QT-\d{4})/i);
+    let target: { kind: 'order' | 'lead'; id: string } | undefined;
+    if (ordM) {
+      const o = repo.getOrderByToken(ordM[1]);
+      if (o) target = { kind: 'order', id: o.id };
+    } else if (qtM) {
+      const l = repo.getLeadByCode(qtM[1]);
+      if (l) target = { kind: 'lead', id: l.id };
+    } else if (idxMatch && existingSession.candidateTargets) {
+      const picked = existingSession.candidateTargets[parseInt(idxMatch[1], 10) - 1];
+      if (picked) target = { kind: picked.kind, id: picked.id };
+    } else if (existingSession.targetOrderId) {
+      target = { kind: 'order', id: existingSession.targetOrderId };
+    }
+
+    const stripped = idxMatch ? text.replace(/^#?\d{1,2}\s*/, '') : text;
+    const parsed = parseMeasurementsFromText(stripped);
+    const windowsToUse = parsed.windows.length > 0 ? parsed.windows : (existingSession.pendingMeasures ?? []);
+    const imgs = input.images?.length ? input.images : existingSession.pendingImages;
+
+    if (target && windowsToUse.length > 0) {
+      const res = applyMeasuresToOrderOrLead(target, windowsToUse, imgs, repo);
+      sessions.delete(sessionKey);
+      return {
+        authorized: true,
+        commandType: 'UPDATE_MEASURES',
+        intentStage: 'session_followup',
+        intentConfidence: 0.98,
+        awaitingFollowUp: false,
+        replyText: res.replyText,
+      };
+    }
+    if (target && windowsToUse.length === 0) {
+      sessions.set(sessionKey, {
+        ...existingSession,
+        targetOrderId: target.kind === 'order' ? target.id : undefined,
+        pendingImages: imgs,
+        updatedAt: new Date().toISOString(),
+      });
+      return {
+        authorized: true,
+        commandType: 'UPDATE_MEASURES',
+        intentStage: 'session_followup',
+        intentConfidence: 0.96,
+        awaitingFollowUp: true,
+        replyText: 'Got it. Now send the measurements (e.g. "Lounge 305x258cm, Master 182x241cm" or "sebule 3.1 x 2.6").',
+      };
+    }
+  }
+
   // 4. Unified Dual-Engine Intent Classifier (Gemini + Deterministic Regex Fallback)
   const { classified, stage: intentStage } = await classifyAdminIntentWithGemini(text, existingSession, hasImages, {
     llmOverride: input.intentLlmOverride,
@@ -748,9 +1088,15 @@ export async function handleWhatsAppAdminMessage(
     case 'MARKETING_ATTRIBUTION': {
       sessions.delete(sessionKey);
       const attribution = computeMarketingAttribution(repo);
-      const sorted = [...attribution].sort((a, b) => b.verifiedRevenueKes - a.verifiedRevenueKes);
-      const top = sorted[0];
-      const topConvPct = top && top.leadsCount > 0 ? Math.round(((top.visitsBooked + top.paidOrders) / top.leadsCount) * 100) : 0;
+      const sorted = [...attribution].sort(
+        (a, b) => b.actualMpesaCollectedKes - a.actualMpesaCollectedKes || b.verifiedRevenueKes - a.verifiedRevenueKes
+      );
+      const topMpesa = sorted[0];
+      const topBook = [...attribution].sort((a, b) => b.verifiedRevenueKes - a.verifiedRevenueKes)[0];
+      const topConvPct =
+        topMpesa && topMpesa.leadsCount > 0
+          ? Math.round(((topMpesa.visitsBooked + topMpesa.paidOrders) / topMpesa.leadsCount) * 100)
+          : 0;
       return {
         authorized: true,
         commandType: 'MARKETING_ATTRIBUTION',
@@ -759,13 +1105,19 @@ export async function handleWhatsAppAdminMessage(
         awaitingFollowUp: false,
         quickReplies: ['How much M-Pesa today?', 'Is there a salesman who is doing bad?'],
         replyText: [
-          top
-            ? `Top Channel by Verified M-Pesa: ${top.label} (KES ${top.verifiedRevenueKes.toLocaleString()} · ${topConvPct}% conv.)`
+          topMpesa
+            ? `Top Channel by Actual M-Pesa: ${topMpesa.label} (KES ${topMpesa.actualMpesaCollectedKes.toLocaleString()} · ${topConvPct}% conv.)`
             : 'Marketing Attribution:',
+          topBook
+            ? `Top Channel by Order Book (incl. RTGS & 14d credit): ${topBook.label} (KES ${topBook.verifiedRevenueKes.toLocaleString()})`
+            : '',
           ...sorted.map(
-            (c) => `• ${c.label}: KES ${c.verifiedRevenueKes.toLocaleString()} M-Pesa · ${c.leadsCount} quotes · ${c.paidOrders} paid`
+            (c) =>
+              `• ${c.label}: KES ${c.actualMpesaCollectedKes.toLocaleString()} M-Pesa | KES ${c.verifiedRevenueKes.toLocaleString()} Order Book · ${c.leadsCount} quotes · ${c.paidOrders} paid`
           ),
-        ].join('\n'),
+        ]
+          .filter(Boolean)
+          .join('\n'),
       };
     }
 
@@ -1073,6 +1425,239 @@ export async function handleWhatsAppAdminMessage(
           ...activeOrders.map((o, i) => `${i + 1}. ${o.orderCode} — ${o.customerName} (${o.estateOrTown}, ${o.status})`),
           'Reply with order # + bus & plate (e.g. "1 Tahmeed KDM 482Q 0722654321").',
         ].join('\n'),
+      };
+    }
+
+    case 'UPDATE_MEASURES': {
+      const ordCode = classified.orderCode ?? text.match(/#?(ORD-\d{4})/i)?.[1];
+      const qtCode = classified.leadCode ?? text.match(/#?(QT-\d{4})/i)?.[1];
+      const parsed = parseMeasurementsFromText(text);
+
+      let target: { kind: 'order' | 'lead'; id: string } | undefined;
+      if (ordCode) {
+        const order = repo.getOrderByToken(ordCode);
+        if (order) target = { kind: 'order', id: order.id };
+      } else if (qtCode) {
+        const lead = repo.getLeadByCode(qtCode);
+        if (lead) target = { kind: 'lead', id: lead.id };
+      }
+
+      if (!target) {
+        const openOrders = repo
+          .listOrders()
+          .filter((o) => o.status !== 'installed' && o.status !== 'cancelled')
+          .slice(0, 3)
+          .map((o) => ({ kind: 'order' as const, id: o.id, code: o.orderCode, label: `${o.orderCode} — ${o.customerName}` }));
+        const openLeads = repo
+          .listLeads()
+          .filter((l) => l.status !== 'converted' && l.status !== 'lost')
+          .slice(0, Math.max(0, 5 - openOrders.length))
+          .map((l) => ({ kind: 'lead' as const, id: l.id, code: l.leadCode, label: `${l.leadCode} — ${l.customerName || 'Client'}` }));
+        const targets = [...openOrders, ...openLeads].slice(0, 5);
+        sessions.set(sessionKey, {
+          activeIntent: 'UPDATE_MEASURES',
+          pendingMeasures: parsed.windows.length > 0 ? parsed.windows : undefined,
+          pendingImages: input.images,
+          candidateTargets: targets.map((t) => ({ kind: t.kind, id: t.id, code: t.code })),
+          updatedAt: new Date().toISOString(),
+        });
+        return {
+          authorized: true,
+          commandType: 'UPDATE_MEASURES',
+          intentStage,
+          intentConfidence: classified.confidence,
+          awaitingFollowUp: true,
+          quickReplies: targets[0] ? ['1 Lounge 305x258', 'cancel'] : ['cancel'],
+          replyText: [
+            'Which order or quote are these measurements for?',
+            ...targets.map((t, idx) => `${idx + 1}. ${t.label}`),
+            'Reply 1–5 (with dimensions if not yet sent, e.g. "1 Lounge 305x258").',
+          ].join('\n'),
+        };
+      }
+
+      if (parsed.windows.length === 0) {
+        const rejNote = parsed.rejected.length > 0 ? ` Rejected out-of-range: ${parsed.rejected.join(', ')}.` : '';
+        sessions.set(sessionKey, {
+          activeIntent: 'UPDATE_MEASURES',
+          targetOrderId: target.kind === 'order' ? target.id : undefined,
+          pendingImages: input.images,
+          updatedAt: new Date().toISOString(),
+        });
+        return {
+          authorized: true,
+          commandType: 'UPDATE_MEASURES',
+          intentStage,
+          intentConfidence: classified.confidence,
+          awaitingFollowUp: true,
+          replyText: `Please include valid window sizes between 30cm and 1200cm (e.g. "Lounge 305x258cm, Master 182x241cm" or "sebule 3.1 x 2.6").${rejNote}`,
+        };
+      }
+
+      const applied = applyMeasuresToOrderOrLead(target, parsed.windows, input.images, repo);
+      sessions.delete(sessionKey);
+      return {
+        authorized: true,
+        commandType: 'UPDATE_MEASURES',
+        intentStage,
+        intentConfidence: classified.confidence,
+        awaitingFollowUp: false,
+        replyText:
+          parsed.rejected.length > 0
+            ? `${applied.replyText} (Skipped invalid: ${parsed.rejected.join('; ')})`
+            : applied.replyText,
+      };
+    }
+
+    case 'UPDATE_ORDER_PROGRESS': {
+      sessions.delete(sessionKey);
+      const ordCode = classified.orderCode ?? text.match(/#?(ORD-\d{4})/i)?.[1];
+      if (!ordCode) {
+        const openOrders = repo.listOrders().filter((o) => o.status !== 'installed' && o.status !== 'cancelled').slice(0, 5);
+        return {
+          authorized: true,
+          commandType: 'UPDATE_ORDER_PROGRESS',
+          intentStage,
+          intentConfidence: classified.confidence,
+          awaitingFollowUp: false,
+          replyText: `Please include an order number (e.g. "#ORD-8821 ready for installation"). Open orders: ${openOrders.map((o) => o.orderCode).join(', ')}`,
+        };
+      }
+      const orderSummary = repo.getOrderByToken(ordCode);
+      const order = orderSummary ? repo.getOrderById(orderSummary.id) : undefined;
+      if (!order) {
+        return {
+          authorized: true,
+          commandType: 'UPDATE_ORDER_PROGRESS',
+          intentStage,
+          intentConfidence: classified.confidence,
+          awaitingFollowUp: false,
+          replyText: `Order ${ordCode.toUpperCase()} was not found.`,
+        };
+      }
+      const nextStage: OrderStatus = classified.nextStage ?? mapProgressStageFromText(text);
+      const stageLabels: Record<OrderStatus, string> = {
+        visit_booked: 'Booked',
+        measured: 'Measured',
+        cutting: 'Cutting',
+        tailoring: 'Sewing',
+        qc_ready: 'Ready for Installation',
+        dispatched: 'Dispatched',
+        installed: 'Delivered & Installed',
+        cancelled: 'Cancelled',
+      };
+      const photoUrl = input.images?.[0]?.dataUrl;
+      order.status = nextStage;
+      order.milestonePhotos.push({
+        stage: nextStage,
+        label: photoUrl ? `Finished Photo (${stageLabels[nextStage]})` : stageLabels[nextStage],
+        url: photoUrl || 'svg://tailoring-pleats',
+        timestamp: new Date().toISOString(),
+        note: `Updated by Admin via WhatsApp: ${text.slice(0, 180)}`,
+      });
+
+      return {
+        authorized: true,
+        commandType: 'UPDATE_ORDER_PROGRESS',
+        intentStage,
+        intentConfidence: classified.confidence,
+        awaitingFollowUp: false,
+        replyText: `Updated ${order.orderCode} to ${stageLabels[nextStage]}${photoUrl ? ' with photo attached' : ''}. Live tracker: /track/${order.trackingToken}`,
+      };
+    }
+
+    case 'MARK_PAID': {
+      sessions.delete(sessionKey);
+      const ordCode = classified.orderCode ?? text.match(/#?(ORD-\d{4})/i)?.[1];
+      const qtCode = classified.leadCode ?? text.match(/#?(QT-\d{4})/i)?.[1];
+      const amountMatch = text.replace(/#?(?:ORD|QT)-\d{4}\b/gi, '').match(/\b(\d{3,6})\b/);
+      const amountKes = classified.paymentAmountKes ?? (amountMatch ? parseInt(amountMatch[1], 10) : 0);
+      const receiptRef = classified.receiptRef ?? text.match(/\b([A-Z]{2}\d[A-Z0-9]{6,10})\b/)?.[1] ?? '';
+
+      if (qtCode) {
+        const res = convertLeadToOrder(
+          {
+            leadCode: qtCode,
+            depositPaidKes: amountKes,
+            paymentMethod: /cash/i.test(lower) ? 'cash' : /rtgs|bank/i.test(lower) ? 'rtgs' : 'mpesa',
+            receiptRef,
+          },
+          repo
+        );
+        if (!res.ok) {
+          return {
+            authorized: true,
+            commandType: 'MARK_PAID',
+            intentStage,
+            intentConfidence: classified.confidence,
+            awaitingFollowUp: false,
+            replyText: res.error,
+          };
+        }
+        return {
+          authorized: true,
+          commandType: 'MARK_PAID',
+          intentStage,
+          intentConfidence: classified.confidence,
+          awaitingFollowUp: false,
+          replyText: `Payment recorded! ${qtCode.toUpperCase()} converted to ${res.order.orderCode} (Paid KES ${res.order.depositPaidKes.toLocaleString()} / ${res.order.totalAgreedKes.toLocaleString()}). Tracker: ${res.trackingUrl}`,
+        };
+      }
+
+      if (ordCode) {
+        const orderSummary = repo.getOrderByToken(ordCode);
+        const order = orderSummary ? repo.getOrderById(orderSummary.id) : undefined;
+        if (!order) {
+          return {
+            authorized: true,
+            commandType: 'MARK_PAID',
+            intentStage,
+            intentConfidence: classified.confidence,
+            awaitingFollowUp: false,
+            replyText: `Order ${ordCode.toUpperCase()} was not found.`,
+          };
+        }
+        const paidNow = amountKes > 0 ? amountKes : Math.max(0, order.totalAgreedKes - order.depositPaidKes);
+        const method: 'mpesa' | 'cash' | 'rtgs' = /cash/i.test(lower) ? 'cash' : /rtgs|bank/i.test(lower) ? 'rtgs' : 'mpesa';
+        order.depositPaidKes = Math.min(order.totalAgreedKes, order.depositPaidKes + paidNow);
+        order.paymentMethod = method;
+        const nowIso = new Date().toISOString();
+        repo.getRawState().mpesaTransactions.unshift({
+          id: `mp-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+          shopId: repo.getShop().id,
+          orderId: order.id,
+          leadId: order.leadId,
+          mpesaReceipt: receiptRef || `${method.toUpperCase()}-${Date.now().toString().slice(-6)}`,
+          phone: order.customerPhone,
+          amountKes: paidNow,
+          purpose: order.orderType === 'wholesale' ? 'b2b_invoice' : 'deposit',
+          status: 'completed',
+          createdAt: nowIso,
+        });
+        order.milestonePhotos.push({
+          stage: order.status,
+          label: `Payment Recorded (${method.toUpperCase()})`,
+          url: 'svg://mpesa-receipt',
+          timestamp: nowIso,
+          note: `Recorded KES ${paidNow.toLocaleString()} via ${method.toUpperCase()}${receiptRef ? ` (Ref: ${receiptRef})` : ''}.`,
+        });
+        return {
+          authorized: true,
+          commandType: 'MARK_PAID',
+          intentStage,
+          intentConfidence: classified.confidence,
+          awaitingFollowUp: false,
+          replyText: `Recorded KES ${paidNow.toLocaleString()} on ${order.orderCode}. Total Paid: KES ${order.depositPaidKes.toLocaleString()} / ${order.totalAgreedKes.toLocaleString()} · Tracker: /track/${order.trackingToken}`,
+        };
+      }
+
+      return {
+        authorized: true,
+        commandType: 'MARK_PAID',
+        intentStage,
+        intentConfidence: classified.confidence,
+        awaitingFollowUp: false,
+        replyText: 'Please include the quote or order code and amount (e.g. "paid #QT-4091 25000" or "paid #ORD-8821 15000").',
       };
     }
 

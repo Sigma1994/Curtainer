@@ -7,6 +7,8 @@ interface StkPushDrawerProps {
   open: boolean;
   onClose: () => void;
   onNavigateTrack: (token: string) => void;
+  enableDarajaStk?: boolean;
+  mpesaShortcode?: string;
   initialData: {
     leadId?: string;
     leadCode?: string;
@@ -21,7 +23,14 @@ interface StkPushDrawerProps {
 
 type StkState = 'IDLE' | 'SUBMITTING' | 'STK_SENT' | 'CANCELLED' | 'PAYBILL_FALLBACK' | 'CONFIRMED';
 
-export function StkPushDrawer({ open, onClose, onNavigateTrack, initialData }: StkPushDrawerProps) {
+export function StkPushDrawer({
+  open,
+  onClose,
+  onNavigateTrack,
+  enableDarajaStk = true,
+  mpesaShortcode = '522533',
+  initialData,
+}: StkPushDrawerProps) {
   const [phone, setPhone] = useState(initialData.phone);
   const [estate, setEstate] = useState(initialData.estate);
   const [visitDate, setVisitDate] = useState(() => {
@@ -33,6 +42,7 @@ export function StkPushDrawer({ open, onClose, onNavigateTrack, initialData }: S
   const [state, setState] = useState<StkState>('IDLE');
   const [countdown, setCountdown] = useState(30);
   const [checkoutId, setCheckoutId] = useState<string | null>(null);
+  const [darajaMode, setDarajaMode] = useState<'live' | 'sandbox_mock' | 'sandbox' | 'production'>('sandbox_mock');
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [simNote, setSimNote] = useState<string | null>(null);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
@@ -47,14 +57,15 @@ export function StkPushDrawer({ open, onClose, onNavigateTrack, initialData }: S
     if (open) {
       setPhone(initialData.phone);
       setEstate(initialData.estate);
-      setState('IDLE');
+      setState(enableDarajaStk ? 'IDLE' : 'PAYBILL_FALLBACK');
       setCountdown(30);
       setCheckoutId(null);
+      setDarajaMode('sandbox_mock');
       setErrorMsg(null);
       setSimNote(null);
       setConfirmedInfo(null);
     }
-  }, [open, initialData]);
+  }, [open, initialData, enableDarajaStk]);
 
   // Countdown + Polling while STK_SENT
   useEffect(() => {
@@ -143,6 +154,9 @@ export function StkPushDrawer({ open, onClose, onNavigateTrack, initialData }: S
         return;
       }
       setCheckoutId(data.checkoutRequestId);
+      if (data.darajaMode) {
+        setDarajaMode(data.darajaMode);
+      }
       setCountdown(30);
       setState('STK_SENT');
     } catch {
@@ -406,42 +420,44 @@ export function StkPushDrawer({ open, onClose, onNavigateTrack, initialData }: S
                 </button>
               </div>
 
-              {/* Sandbox QA Controls */}
-              <div className="rounded-xl border border-[var(--border-strong)] bg-[var(--bg-stone-elevated)] p-4">
-                <p className="text-[11px] font-mono-code font-semibold uppercase tracking-wider text-[var(--ink-secondary)] mb-2.5">
-                  Daraja Sandbox Simulator Controls
-                </p>
-                <div className="grid grid-cols-2 gap-2">
-                  <button
-                    type="button"
-                    onClick={() => simulateCallback('success')}
-                    className="py-2 px-2.5 rounded text-xs font-semibold bg-[var(--cta-emerald)] text-white hover:bg-[var(--cta-emerald-hover)] cursor-pointer"
-                  >
-                    Simulate PIN Success
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => simulateCallback('cancelled')}
-                    className="py-2 px-2.5 rounded text-xs font-semibold bg-white border border-[var(--border-strong)] text-[var(--ink-primary)] cursor-pointer"
-                  >
-                    Simulate User Cancelled
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => simulateCallback('timeout')}
-                    className="py-2 px-2.5 rounded text-xs font-semibold bg-[var(--status-amber-bg)] text-[var(--status-amber)] cursor-pointer"
-                  >
-                    Simulate Timeout → Paybill
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => simulateCallback('duplicate_replay')}
-                    className="py-2 px-2.5 rounded text-xs font-semibold bg-[var(--ink-primary)] text-white cursor-pointer"
-                  >
-                    Simulate 3x Webhook Replay
-                  </button>
+              {/* Sandbox QA Controls — only displayed when Daraja is NOT in live mode */}
+              {darajaMode !== 'live' && (
+                <div className="rounded-xl border border-[var(--border-strong)] bg-[var(--bg-stone-elevated)] p-4">
+                  <p className="text-[11px] font-mono-code font-semibold uppercase tracking-wider text-[var(--ink-secondary)] mb-2.5">
+                    Daraja Sandbox Simulator Controls
+                  </p>
+                  <div className="grid grid-cols-2 gap-2">
+                    <button
+                      type="button"
+                      onClick={() => simulateCallback('success')}
+                      className="py-2 px-2.5 rounded text-xs font-semibold bg-[var(--cta-emerald)] text-white hover:bg-[var(--cta-emerald-hover)] cursor-pointer"
+                    >
+                      Simulate PIN Success
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => simulateCallback('cancelled')}
+                      className="py-2 px-2.5 rounded text-xs font-semibold bg-white border border-[var(--border-strong)] text-[var(--ink-primary)] cursor-pointer"
+                    >
+                      Simulate User Cancelled
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => simulateCallback('timeout')}
+                      className="py-2 px-2.5 rounded text-xs font-semibold bg-[var(--status-amber-bg)] text-[var(--status-amber)] cursor-pointer"
+                    >
+                      Simulate Timeout → Paybill
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => simulateCallback('duplicate_replay')}
+                      className="py-2 px-2.5 rounded text-xs font-semibold bg-[var(--ink-primary)] text-white cursor-pointer"
+                    >
+                      Simulate 3x Webhook Replay
+                    </button>
+                  </div>
                 </div>
-              </div>
+              )}
             </div>
           )}
 
@@ -453,11 +469,11 @@ export function StkPushDrawer({ open, onClose, onNavigateTrack, initialData }: S
               <div className="rounded-xl border border-[var(--border-strong)] bg-[var(--bg-linen)] p-5 space-y-3">
                 <div className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-[var(--ink-secondary)]">
                   <CreditCard className="w-4 h-4 text-[var(--accent-brass-hover)]" />
-                  Lipa na M-Pesa Paybill Fallback
+                  {enableDarajaStk ? 'Lipa na M-Pesa Paybill Fallback' : 'Lipa na M-Pesa Paybill / Till'}
                 </div>
 
                 {[
-                  { key: 'paybill', label: 'Business Paybill No.', val: '522533' },
+                  { key: 'paybill', label: 'Business Paybill / Till No.', val: mpesaShortcode },
                   { key: 'acc', label: 'Account Number', val: accountRef },
                   { key: 'amt', label: 'Exact Amount', val: String(initialData.amountKes) },
                 ].map((row) => (

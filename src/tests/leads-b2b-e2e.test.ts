@@ -6,6 +6,8 @@ import { calculateWholesaleCart, submitWholesaleRfq } from '../lib/wholesale.ts'
 describe('Phase 4 — Lead SLA Routing, B2B Credit Guardrails & Closed-Loop Attribution', () => {
   beforeEach(() => {
     db.reset(new Date('2026-06-15T10:00:00+03:00'));
+    db.getShop().featureFlags.enableStaffDesk = true;
+    db.getShop().featureFlags.enableWholesaleCredit = true;
   });
 
   it('1. Pre-WhatsApp Lead Persistence: Lead #QT-XXXX exists in DB with sourceChannel tiktok before wa.me link returns', async () => {

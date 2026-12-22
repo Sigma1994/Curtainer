@@ -5,7 +5,15 @@ export type FabricCategory = 'main_curtain' | 'sheer' | 'blackout_lining' | 'bli
 export type RollStatus = 'in_stock' | 'low' | 'depleted';
 export type SourceChannel = 'tiktok' | 'google' | 'instagram' | 'whatsapp' | 'direct';
 export type IntentScore = 'standard' | 'high_ticket' | 'b2b';
-export type LeadStatus = 'new' | 'contacted' | 'visit_booked' | 'converted' | 'lost';
+export type LeadStatus =
+  | 'new'
+  | 'contacted'
+  | 'visit_booked'
+  | 'converted'
+  | 'lost'
+  | 'needs_followup'
+  | 'called'
+  | 'booked';
 export type OrderStatus =
   | 'visit_booked'
   | 'measured'
@@ -19,14 +27,26 @@ export type PaymentMethod = 'mpesa' | 'rtgs' | 'credit_14d' | 'cash';
 export type MpesaPurpose = 'visit_fee' | 'deposit' | 'balance' | 'b2b_invoice';
 export type MpesaStatus = 'pending' | 'completed' | 'failed';
 
+export interface ShopFeatureFlags {
+  enableStaffDesk: boolean;
+  enableStaffLeadLogging: boolean;
+  enableDarajaStk: boolean;
+  enableFundiWorkbench: boolean;
+  enableWholesaleCredit: boolean;
+  enableWhatsappAdminBot: boolean;
+  enableExecutiveVault: boolean;
+}
+
 export interface Shop {
   id: string;
   slug: string;
   name: string;
   whatsappOfficialNumber: string;
+  adminWhatsappPhones?: string[];
   mpesaShortcode: string;
   visitFeeKes: number;
   pricingRules: ShopPricingRules;
+  featureFlags: ShopFeatureFlags;
   createdAt: string;
 }
 
@@ -81,6 +101,8 @@ export interface Fabric {
   estateTags: string[];
   isPublished: boolean;
   isNewArrival: boolean;
+  lowStockManual?: boolean;
+  standardRollMeters?: number;
   createdAt: string;
 }
 
@@ -111,6 +133,7 @@ export interface Lead {
   intentReason?: string;
   assignedTo?: string;
   status: LeadStatus;
+  measuredSummary?: string;
   createdAt: string;
   claimedAt?: string;
   slaEscalatedAt?: string;
@@ -150,6 +173,9 @@ export interface Order {
   depositPaidKes: number;
   paymentMethod: PaymentMethod;
   status: OrderStatus;
+  measuredSummary?: string;
+  measuredWindows?: Array<{ label: string; widthCm: number; heightCm: number; mainMeters?: number }>;
+  deliveryNote?: string;
   milestonePhotos: MilestonePhoto[];
   waybillInfo?: WaybillInfo;
   sourceChannel?: SourceChannel;

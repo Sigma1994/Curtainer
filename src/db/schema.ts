@@ -15,8 +15,8 @@ export const staffUsers = pgTable('staff_users', {
   uid: text('uid').notNull().unique(), // Firebase Auth UID
   email: text('email').notNull(),
   fullName: text('full_name').notNull().default(''),
-  role: text('role').notNull().default('staff'), // 'owner' | 'staff' | 'fundi' | 'pending'
-  isActive: boolean('is_active').notNull().default(true),
+  role: text('role').notNull().default('pending'), // 'owner' | 'staff' | 'fundi' | 'pending'
+  isActive: boolean('is_active').notNull().default(false),
   createdAt: timestamp('created_at').defaultNow().notNull(),
   updatedAt: timestamp('updated_at').defaultNow().notNull(),
 });
