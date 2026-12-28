@@ -3,6 +3,7 @@ import { ArrowUpRight, MapPin } from 'lucide-react';
 import type { InstallationGalleryItem, InstallationHotspot } from '../../lib/db/types.ts';
 import { formatKes } from '../../lib/router.ts';
 import { NairobiRoomScene } from '../visuals/TextileArtwork.tsx';
+import { buildResponsiveSrcSet } from '../../lib/media/photo-standards.ts';
 
 interface NairobiLookbookProps {
   items: InstallationGalleryItem[];
@@ -63,14 +64,21 @@ export function NairobiLookbook({ items, onLoadHotspotLook }: NairobiLookbookPro
               className="rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-linen)] overflow-hidden flex flex-col"
             >
               <div className="relative aspect-[4/3] w-full overflow-hidden">
-                {item.uploadedImageUrl ? (
-                  <img
-                    src={item.uploadedImageUrl}
-                    alt={item.title}
-                    referrerPolicy="no-referrer"
-                    className="w-full h-full object-cover"
-                  />
-                ) : (
+                {item.uploadedImageUrl ? (() => {
+                  const lookResp = buildResponsiveSrcSet(item.uploadedImageUrl, 'lookbook4x3');
+                  return (
+                    <img
+                      src={lookResp.src}
+                      srcSet={lookResp.srcSet}
+                      sizes={lookResp.sizes}
+                      alt={`${item.title} — ${item.estate} curtain installation`}
+                      loading="lazy"
+                      decoding="async"
+                      referrerPolicy="no-referrer"
+                      className="w-full h-full object-cover"
+                    />
+                  );
+                })() : (
                   <NairobiRoomScene
                     primaryHex={item.palettePrimary}
                     secondaryHex={item.paletteSecondary}

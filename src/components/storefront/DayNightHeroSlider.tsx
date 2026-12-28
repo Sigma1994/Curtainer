@@ -1,5 +1,6 @@
 import React, { useRef, useState } from 'react';
 import { ArrowRight, CheckCircle2, ChevronRight, Moon, MoveHorizontal, Sun } from 'lucide-react';
+import { buildResponsiveSrcSet } from '../../lib/media/photo-standards.ts';
 
 interface DayNightHeroSliderProps {
   onStartEstimator: () => void;
@@ -127,11 +128,17 @@ export function DayNightHeroSlider({
 
         {/* Right: Real showroom photo slot OR toggleable 3-step guide + Day/Night reveal */}
         <div className="lg:col-span-5">
-          {heroImageUrl ? (
+          {heroImageUrl ? (() => {
+            const heroResp = buildResponsiveSrcSet(heroImageUrl, 'hero4x3');
+            return (
             <div className="relative rounded-xl overflow-hidden border border-[var(--border-hairline)] bg-[var(--bg-linen)] shadow-[var(--shadow-ambient)] aspect-[4/3]">
               <img
-                src={heroImageUrl}
+                src={heroResp.src}
+                srcSet={heroResp.srcSet}
+                sizes={heroResp.sizes}
                 alt={heroImageAlt}
+                fetchPriority="high"
+                decoding="async"
                 referrerPolicy="no-referrer"
                 className="w-full h-full object-cover"
               />
@@ -149,7 +156,8 @@ export function DayNightHeroSlider({
                 </div>
               </div>
             </div>
-          ) : (
+            );
+          })() : (
             <div className="rounded-xl border border-[var(--border-strong)] bg-[var(--bg-linen)] p-5 sm:p-6 shadow-[var(--shadow-ambient)]">
               <div
                 className="flex items-center gap-1 p-1 mb-4 rounded-lg bg-[var(--bg-stone-elevated)] border border-[var(--border-hairline)]"

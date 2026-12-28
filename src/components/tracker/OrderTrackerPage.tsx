@@ -90,15 +90,37 @@ function formatPhone(raw: string): string {
 }
 
 function buildStages(order: TrackedOrder) {
-  const isWholesale = order.orderType === 'wholesale';
+  const isFabricOnly = order.fulfillmentType === 'FABRIC_ONLY' || order.orderType === 'wholesale';
+  if (isFabricOnly) {
+    return [
+      {
+        key: 'measured',
+        shortLabel: 'Confirmed',
+        title: 'Order confirmed',
+        desc: 'Quantities and matching dye-lot rolls confirmed for your order.',
+      },
+      {
+        key: 'cutting',
+        shortLabel: 'Prepared',
+        title: 'Rolls cut and packed',
+        desc: 'Fabric is cut, inspected, wrapped, and ready for handover.',
+      },
+      {
+        key: 'dispatched',
+        shortLabel: 'Dispatched',
+        title: 'Dispatched for delivery',
+        desc: order.waybillInfo
+          ? `Handed over to ${order.waybillInfo.busCompany} for ${order.waybillInfo.destination}.`
+          : 'Balance cleared and loaded for delivery or pickup.',
+      },
+    ];
+  }
   return [
     {
       key: 'measured',
       shortLabel: 'Measured',
-      title: isWholesale ? 'Order confirmed' : 'Visit and measurements',
-      desc: isWholesale
-        ? 'Quantities and fabric rolls confirmed for your order.'
-        : 'Window sizes were taken and checked on site.',
+      title: 'Visit and measurements',
+      desc: 'Window sizes were taken and checked on site.',
     },
     {
       key: 'cutting',
@@ -108,11 +130,9 @@ function buildStages(order: TrackedOrder) {
     },
     {
       key: 'tailoring',
-      shortLabel: 'Sewing',
-      title: isWholesale ? 'Packing and preparation' : 'Sewing and finishing',
-      desc: isWholesale
-        ? 'Rolls are being inspected, wrapped, and strapped for transport.'
-        : 'Pleats are being stitched and hems pressed by our tailor.',
+      shortLabel: 'Tailoring',
+      title: 'Sewing and finishing',
+      desc: 'Pleats are stitched and hems pressed by our tailoring partner.',
     },
     {
       key: 'qc_ready',
@@ -122,13 +142,11 @@ function buildStages(order: TrackedOrder) {
     },
     {
       key: 'dispatched',
-      shortLabel: order.waybillInfo || isWholesale ? 'Dispatched' : 'Installed',
-      title: order.waybillInfo || isWholesale ? 'Dispatched for delivery' : 'Delivery and installation',
+      shortLabel: order.waybillInfo ? 'Dispatched' : 'Installed',
+      title: order.waybillInfo ? 'Dispatched for delivery' : 'Delivery and installation',
       desc: order.waybillInfo
         ? `Handed over to ${order.waybillInfo.busCompany} for ${order.waybillInfo.destination}.`
-        : isWholesale
-          ? 'Loaded onto your carrier and on the way.'
-          : 'Ready to be delivered and hung at your home.',
+        : 'Ready to be delivered and hung at your home.',
     },
   ];
 }
@@ -194,7 +212,7 @@ export function OrderTrackerPage({ token, onNavigate, onOpenPayBalance }: OrderT
       }
 
       if (data.requiresPhoneVerification) {
-        // If a signed-in team member opens this link from /admin or /fundi, let them view directly.
+        // If a signed-in team member opens this link from /admin or /staff, let them view directly.
         if (!existingBearer) {
           try {
             const { auth } = await import('../../lib/firebase.ts');
@@ -472,7 +490,17 @@ export function OrderTrackerPage({ token, onNavigate, onOpenPayBalance }: OrderT
   }
 
   const stages = buildStages(order);
-  const currentIdx = STAGE_RANK[order.status] ?? 0;
+  const isFabricOnly = order.fulfillmentType === 'FABRIC_ONLY' || order.orderType === 'wholesale';
+  const rawRank = STAGE_RANK[order.status] ?? 0;
+  const currentIdx = isFabricOnly
+    ? order.status === 'cancelled'
+      ? -1
+      : order.status === 'dispatched' || order.status === 'installed'
+        ? 2
+        : order.status === 'cutting' || order.status === 'tailoring' || order.status === 'qc_ready'
+          ? 1
+          : 0
+    : rawRank;
   const isCancelled = order.status === 'cancelled';
   const remainingBalance = Math.max(0, order.totalAgreedKes - order.depositPaidKes);
   const isPaidInFull = remainingBalance === 0;
@@ -558,7 +586,7 @@ export function OrderTrackerPage({ token, onNavigate, onOpenPayBalance }: OrderT
                   style={{ width: `${progressPercent}%` }}
                 />
               </div>
-              <div className="hidden sm:grid grid-cols-5 gap-2 text-xs">
+              <div className={`hidden sm:grid gap-2 text-xs ${stages.length === 3 ? 'grid-cols-3' : 'grid-cols-5'}`}>
                 {stages.map((st, idx) => {
                   const isActive = idx === currentIdx;
                   const isDone = idx <= currentIdx;
@@ -618,6 +646,21 @@ export function OrderTrackerPage({ token, onNavigate, onOpenPayBalance }: OrderT
       {/* 3. Main reading layout: Progress & Delivery (left) | Payment & Specs (right) */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-start">
         <div className="lg:col-span-7 space-y-8">
+          {/* Delivery note from the shop (even before a formal bus waybill is entered) */}
+          {order.deliveryNote && !order.waybillInfo && (
+            <section className="rounded-xl border border-[var(--cta-emerald)]/40 bg-[var(--bg-alabaster)] p-5 flex items-start gap-3">
+              <Truck className="w-5 h-5 text-[var(--cta-emerald)] shrink-0 mt-0.5" />
+              <div className="space-y-1">
+                <h2 className="font-serif-editorial text-xl font-semibold text-[var(--ink-primary)]">
+                  Delivery note
+                </h2>
+                <p className="text-sm text-[var(--ink-secondary)] leading-relaxed">
+                  {cleanDisplayText(order.deliveryNote)}
+                </p>
+              </div>
+            </section>
+          )}
+
           {/* Delivery & Waybill comes first when the order has already been dispatched */}
           {order.waybillInfo && (
             <section className="rounded-xl border border-[var(--cta-emerald)]/50 bg-[var(--bg-alabaster)] p-6 space-y-5">
@@ -665,6 +708,13 @@ export function OrderTrackerPage({ token, onNavigate, onOpenPayBalance }: OrderT
                   </dd>
                 </div>
               </dl>
+
+              {order.deliveryNote && (
+                <div className="rounded-lg bg-[var(--bg-linen)] border border-[var(--border-hairline)] px-4 py-3 text-sm text-[var(--ink-secondary)] leading-relaxed">
+                  <span className="font-semibold text-[var(--ink-primary)]">Delivery note: </span>
+                  {cleanDisplayText(order.deliveryNote)}
+                </div>
+              )}
 
               <MilestoneProofVisual
                 url={order.waybillInfo.receiptUrl}
@@ -834,7 +884,9 @@ export function OrderTrackerPage({ token, onNavigate, onOpenPayBalance }: OrderT
             </p>
           </section>
 
-          {order.items.length > 0 && (
+          {((order.measuredWindows && order.measuredWindows.length > 0) ||
+            Boolean(order.measuredSummary) ||
+            order.items.length > 0) && (
             <section className="rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-alabaster)] p-6">
               <button
                 type="button"
@@ -847,7 +899,14 @@ export function OrderTrackerPage({ token, onNavigate, onOpenPayBalance }: OrderT
                     Measured windows
                   </h2>
                   <p className="text-xs text-[var(--ink-muted)] mt-0.5">
-                    {order.items.length} {order.items.length === 1 ? 'window' : 'windows'} on this order
+                    {(() => {
+                      const count =
+                        order.measuredWindows && order.measuredWindows.length > 0
+                          ? order.measuredWindows.length
+                          : order.items.length;
+                      if (count === 0) return 'Confirmed measurement summary';
+                      return `${count} ${count === 1 ? 'window' : 'windows'} on this order`;
+                    })()}
                   </p>
                 </div>
                 {showDimensions ? (
@@ -857,23 +916,59 @@ export function OrderTrackerPage({ token, onNavigate, onOpenPayBalance }: OrderT
                 )}
               </button>
 
+              {order.measuredSummary && (
+                <p className="mt-3 rounded-lg bg-[var(--bg-linen)] border border-[var(--border-hairline)] px-3.5 py-2.5 text-xs text-[var(--ink-secondary)] leading-relaxed">
+                  {cleanDisplayText(order.measuredSummary)}
+                </p>
+              )}
+
               {showDimensions && (
                 <ul className="mt-4 divide-y divide-[var(--border-hairline)] border-t border-[var(--border-hairline)]">
-                  {order.items.map((item) => (
-                    <li key={item.id} className="py-3.5 last:pb-0 space-y-1">
-                      <p className="text-sm font-semibold text-[var(--ink-primary)]">
-                        {cleanDisplayText(item.windowLabel)}
-                      </p>
-                      <p className="text-sm text-[var(--ink-secondary)] tabular-nums">
-                        {item.widthCm} x {item.heightCm} cm, {item.fullness}x fullness, {formatPleatStyle(item.pleatStyle)}
-                      </p>
-                      <p className="text-xs text-[var(--ink-muted)]">
-                        {item.fabric?.name ? `${cleanDisplayText(item.fabric.name)}, ` : ''}
-                        Roll {item.roll?.rollCode ?? 'Assigned'}
-                        {item.roll?.dyeLot ? `, Lot ${item.roll.dyeLot}` : ''}
-                      </p>
-                    </li>
-                  ))}
+                  {order.measuredWindows && order.measuredWindows.length > 0
+                    ? order.measuredWindows.map((mw, idx) => {
+                        const matchedItem = order.items[idx];
+                        return (
+                          <li key={`${mw.label}-${idx}`} className="py-3.5 last:pb-0 space-y-1">
+                            <p className="text-sm font-semibold text-[var(--ink-primary)]">
+                              {cleanDisplayText(mw.label)}
+                            </p>
+                            <p className="text-sm text-[var(--ink-secondary)] tabular-nums">
+                              {mw.widthCm} x {mw.heightCm} cm
+                              {typeof mw.mainMeters === 'number' && mw.mainMeters > 0
+                                ? `, ${mw.mainMeters.toFixed(1)} m fabric`
+                                : ''}
+                              {matchedItem
+                                ? `, ${matchedItem.fullness}x fullness, ${formatPleatStyle(matchedItem.pleatStyle)}`
+                                : ''}
+                            </p>
+                            {matchedItem && (
+                              <p className="text-xs text-[var(--ink-muted)]">
+                                {matchedItem.fabric?.name
+                                  ? `${cleanDisplayText(matchedItem.fabric.name)}, `
+                                  : ''}
+                                Roll {matchedItem.roll?.rollCode ?? 'Assigned'}
+                                {matchedItem.roll?.dyeLot ? `, Lot ${matchedItem.roll.dyeLot}` : ''}
+                              </p>
+                            )}
+                          </li>
+                        );
+                      })
+                    : order.items.map((item) => (
+                        <li key={item.id} className="py-3.5 last:pb-0 space-y-1">
+                          <p className="text-sm font-semibold text-[var(--ink-primary)]">
+                            {cleanDisplayText(item.windowLabel)}
+                          </p>
+                          <p className="text-sm text-[var(--ink-secondary)] tabular-nums">
+                            {item.widthCm} x {item.heightCm} cm, {item.fullness}x fullness,{' '}
+                            {formatPleatStyle(item.pleatStyle)}
+                          </p>
+                          <p className="text-xs text-[var(--ink-muted)]">
+                            {item.fabric?.name ? `${cleanDisplayText(item.fabric.name)}, ` : ''}
+                            Roll {item.roll?.rollCode ?? 'Assigned'}
+                            {item.roll?.dyeLot ? `, Lot ${item.roll.dyeLot}` : ''}
+                          </p>
+                        </li>
+                      ))}
                 </ul>
               )}
             </section>

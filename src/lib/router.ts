@@ -1,11 +1,13 @@
 import { useCallback, useEffect, useState } from 'react';
 import type { SourceChannel } from './db/types.ts';
 
+export type AdminTab = 'quotes' | 'orders' | 'fabrics' | 'insights' | 'settings';
+
 export type AppRoute =
   | { page: 'home' }
   | { page: 'track'; token: string }
   | { page: 'wholesale' }
-  | { page: 'admin'; initialTab?: 'overview' | 'leads' | 'orders' | 'whatsapp' | 'qa' }
+  | { page: 'admin'; tab?: AdminTab }
   | { page: 'executive' }
   | { page: 'staff' }
   | { page: 'terms' }
@@ -16,7 +18,21 @@ export function parsePathname(pathname: string): AppRoute {
   const clean = pathname.replace(/\/+$/, '') || '/';
   if (clean === '/') return { page: 'home' };
   if (clean === '/wholesale') return { page: 'wholesale' };
-  if (clean === '/admin') return { page: 'admin' };
+  if (clean === '/admin') {
+    if (typeof window !== 'undefined') {
+      const tabParam = new URLSearchParams(window.location.search).get('tab');
+      if (
+        tabParam === 'quotes' ||
+        tabParam === 'orders' ||
+        tabParam === 'fabrics' ||
+        tabParam === 'insights' ||
+        tabParam === 'settings'
+      ) {
+        return { page: 'admin', tab: tabParam };
+      }
+    }
+    return { page: 'admin' };
+  }
   if (clean === '/executive') return { page: 'executive' };
   if (clean === '/staff') return { page: 'staff' };
   if (clean === '/terms' || clean === '/privacy') return { page: 'terms' };

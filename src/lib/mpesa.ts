@@ -212,14 +212,6 @@ async function applyCompletedPaymentEffects(
   let order: Order | undefined;
   let rollLockResult = null;
 
-  // Optional atomic roll lock on deposit
-  if (fabricIdToLock && metersToLock && metersToLock > 0) {
-    rollLockResult = await reserveFabricMetersAtomic(
-      { fabricId: fabricIdToLock, metersNeeded: metersToLock },
-      repo
-    );
-  }
-
   if (tx.orderId) {
     order = state.orders.find((o) => o.id === tx.orderId);
     if (order) {
@@ -273,6 +265,22 @@ async function applyCompletedPaymentEffects(
         }
       }
     }
+  }
+
+  // Optional atomic roll lock on deposit — linked to order.stockAllocations for cut/cancel settlement
+  if (fabricIdToLock && metersToLock && metersToLock > 0) {
+    rollLockResult = await reserveFabricMetersAtomic(
+      {
+        fabricId: fabricIdToLock,
+        metersNeeded: metersToLock,
+        orderId: order?.id,
+        referenceType: 'mpesa',
+        referenceCode: tx.mpesaReceipt || order?.orderCode,
+        actor: 'M-Pesa Callback',
+        note: `M-Pesa ${tx.purpose} ${tx.mpesaReceipt ?? ''}`.trim(),
+      },
+      repo
+    );
   }
 
   const assignedTech = state.users.find((u) => u.role === 'salesman') ?? state.users[0];

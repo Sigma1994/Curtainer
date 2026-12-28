@@ -1,5 +1,6 @@
 import React from 'react';
 import type { FabricMedia } from '../../lib/db/types.ts';
+import { buildResponsiveSrcSet, getFabricGalleryByRole } from '../../lib/media/photo-standards.ts';
 
 /**
  * High-craft bespoke architectural textile swatch renderer with pleated fold shadows,
@@ -19,6 +20,9 @@ export function FabricDrapeVisual({
   const isSheer = media.textureKind === 'sheer';
   const isBlinds = media.textureKind === 'blinds';
   const passRatio = media.lightPassPercent / 100;
+  const heroAsset = getFabricGalleryByRole(media).hero;
+  const heroSrc = heroAsset?.url ?? media.uploadedPhotoUrl;
+  const responsiveHero = heroSrc ? buildResponsiveSrcSet(heroSrc, 'card4x5') : null;
 
   return (
     <div
@@ -30,11 +34,15 @@ export function FabricDrapeVisual({
       }}
       aria-label={`${name} textile surface`}
     >
-      {/* Real uploaded WhatsApp fabric photo when available */}
-      {media.uploadedPhotoUrl && (
+      {/* Real uploaded WhatsApp / Admin fabric photo normalized to 4:5 card preset */}
+      {responsiveHero && responsiveHero.src && (
         <img
-          src={media.uploadedPhotoUrl}
-          alt={name}
+          src={responsiveHero.src}
+          srcSet={responsiveHero.srcSet}
+          sizes={responsiveHero.sizes}
+          alt={heroAsset?.altText || name}
+          loading="lazy"
+          decoding="async"
           referrerPolicy="no-referrer"
           className={`absolute inset-0 w-full h-full object-cover transition-all duration-300 ${
             torchActive ? 'brightness-50 contrast-125' : ''
@@ -79,7 +87,7 @@ export function FabricDrapeVisual({
         <rect x="0" y="13" width="400" height="3" fill="#B8925A" fillOpacity="0.85" />
 
         {/* Draped Panels (shown when no uploaded photo is attached) */}
-        {!media.uploadedPhotoUrl && (
+        {!heroSrc && (
           <>
             <rect
               x="0"
@@ -244,9 +252,29 @@ export function MilestoneProofVisual({
   title: string;
   subtitle: string;
 }) {
-  const isWaybill = url.includes('waybill');
-  const isTailoring = url.includes('tailoring');
-  const isCutting = url.includes('cutting');
+  const safeUrl = String(url ?? '').trim();
+  const isRealImage = /^(https?:\/\/|data:image\/)/i.test(safeUrl);
+  if (isRealImage) {
+    return (
+      <div className="relative rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-linen)] overflow-hidden p-4">
+        <img
+          src={safeUrl}
+          alt={title}
+          referrerPolicy="no-referrer"
+          loading="lazy"
+          className="w-full h-44 object-cover rounded bg-[#EAE4DA]"
+        />
+        <div className="mt-2.5 flex items-center justify-between gap-2 text-xs">
+          <span className="font-medium text-[var(--ink-primary)]">{title}</span>
+          <span className="font-mono-code text-[11px] text-[var(--ink-muted)] truncate">{subtitle}</span>
+        </div>
+      </div>
+    );
+  }
+
+  const isWaybill = safeUrl.includes('waybill');
+  const isTailoring = safeUrl.includes('tailoring');
+  const isCutting = safeUrl.includes('cutting');
 
   return (
     <div className="relative rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-linen)] overflow-hidden p-4">

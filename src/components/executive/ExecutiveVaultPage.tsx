@@ -16,12 +16,13 @@ import type { DailySummaryConfig, DailySummaryDispatchRecord, DailySummarySectio
 import type { ExecutiveInquiryResult } from '../../lib/ai/executive-inquiry.ts';
 import { formatKes } from '../../lib/router.ts';
 import { DealersManagerTab } from './DealersManagerTab.tsx';
+import { ComprehensiveReportsPanel } from '../admin/ComprehensiveReportsPanel.tsx';
 
 interface ExecutiveVaultPageProps {
   onExitHome: () => void;
 }
 
-type VaultTab = 'overview' | 'marketing' | 'operations' | 'dealers' | 'whatsapp' | 'inquiry';
+type VaultTab = 'overview' | 'fullreport' | 'marketing' | 'operations' | 'dealers' | 'whatsapp' | 'inquiry';
 
 const SECTION_OPTIONS: Array<{ key: DailySummarySectionKey; label: string; description: string }> = [
   { key: 'revenue', label: 'Revenue & M-Pesa', description: 'Paybill receipts, purpose split, open balances' },
@@ -700,32 +701,33 @@ export function ExecutiveVaultPage({ onExitHome }: ExecutiveVaultPageProps) {
       {/* 4-Column Executive KPI Strip */}
       <section className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
         <div className="border border-[var(--border-hairline)] bg-[var(--bg-linen)] rounded-xl p-5">
-          <p className="text-xs text-[var(--ink-muted)]">Completed M-Pesa</p>
-          <p className="mt-2 font-mono-code text-2xl font-semibold text-[var(--ink-primary)] tabular-nums">
-            {formatKes(summary.revenue.completedMpesaKes)}
+          <p className="text-xs text-[var(--ink-muted)]">Paid Today (EAT)</p>
+          <p className="mt-2 font-mono-code text-2xl font-semibold text-[var(--cta-emerald)] tabular-nums">
+            {formatKes(summary.revenue.paidTodayEatKes)}
           </p>
           <p className="mt-1.5 text-xs text-[var(--ink-secondary)] tabular-nums">
-            {summary.revenue.completedTxCount} receipts · Paybill {summary.mpesaShortcode}
+            This month ({summary.eat.displayMonth}): {formatKes(summary.revenue.paidThisMonthEatKes)} · All-time {formatKes(summary.revenue.completedMpesaKes)}
           </p>
         </div>
 
         <div className="border border-[var(--border-hairline)] bg-[var(--bg-linen)] rounded-xl p-5">
-          <p className="text-xs text-[var(--ink-muted)]">Open Quote Pipeline</p>
+          <p className="text-xs text-[var(--ink-muted)]">Open Quote Estimates</p>
           <p className="mt-2 font-mono-code text-2xl font-semibold text-[var(--ink-primary)] tabular-nums">
             {formatKes(summary.pipeline.pipelineMidpointKes)}
           </p>
           <p className="mt-1.5 text-xs text-[var(--ink-secondary)] tabular-nums">
-            {summary.pipeline.activeQuotesCount} active quotes · Avg {formatKes(summary.pipeline.avgQuoteMidpointKes)}
+            {summary.pipeline.activeQuotesCount} open quotes · Avg {formatKes(summary.pipeline.avgQuoteMidpointKes)}
           </p>
         </div>
 
         <div className="border border-[var(--border-hairline)] bg-[var(--bg-linen)] rounded-xl p-5">
-          <p className="text-xs text-[var(--ink-muted)]">Outstanding Balances</p>
+          <p className="text-xs text-[var(--ink-muted)]">Owed on Active Orders</p>
           <p className="mt-2 font-mono-code text-2xl font-semibold text-[var(--ink-primary)] tabular-nums">
             {formatKes(summary.revenue.outstandingBalancesKes)}
           </p>
           <p className="mt-1.5 text-xs text-[var(--ink-secondary)] tabular-nums">
-            {summary.ordersLogistics.totalActiveOrders} active orders · Book {formatKes(summary.revenue.activeOrdersValueKes)}
+            {summary.revenue.ordersWithBalanceCount} order{summary.revenue.ordersWithBalanceCount === 1 ? '' : 's'} owing
+            {summary.revenue.readyToCollectCount > 0 ? ` · ${formatKes(summary.revenue.readyToCollectKes)} ready` : ''}
           </p>
         </div>
 
@@ -739,7 +741,8 @@ export function ExecutiveVaultPage({ onExitHome }: ExecutiveVaultPageProps) {
             {summary.staffSla.activeBreachedCount}
           </p>
           <p className="mt-1.5 text-xs text-[var(--ink-secondary)] tabular-nums">
-            Over {summary.staffSla.slaThresholdMinutes}m · {summary.inventory.lowStockRolls.length} low rolls (&lt;{summary.inventory.lowStockThresholdMeters}m)
+            Over {summary.staffSla.slaThresholdMinutes}m · {summary.inventory.lowStockFabrics.length} low SKU{summary.inventory.lowStockFabrics.length === 1 ? '' : 's'} &lt;{summary.inventory.lowStockThresholdMeters}m
+            {summary.inventory.flaggedLowFabrics.length > 0 ? ` · ${summary.inventory.flaggedLowFabrics.length} flagged` : ''}
           </p>
         </div>
       </section>
@@ -752,6 +755,7 @@ export function ExecutiveVaultPage({ onExitHome }: ExecutiveVaultPageProps) {
             { id: 'marketing', label: 'Marketing & Cash' },
             { id: 'operations', label: 'Orders & Stock' },
             { id: 'dealers', label: 'Wholesale Dealers' },
+            { id: 'fullreport', label: 'Full Report & PDF' },
             { id: 'whatsapp', label: 'WhatsApp Dispatch' },
             { id: 'inquiry', label: 'Ask Live Ledger' },
           ] as Array<{ id: VaultTab; label: string }>
@@ -790,9 +794,9 @@ export function ExecutiveVaultPage({ onExitHome }: ExecutiveVaultPageProps) {
                   <table className="w-full text-left border-collapse text-sm">
                     <thead>
                       <tr className="border-b border-[var(--border-hairline)] text-xs text-[var(--ink-muted)]">
-                        <th className="py-2.5 pr-4 font-medium">Representative</th>
-                        <th className="py-2.5 px-3 font-medium text-right">Claimed</th>
-                        <th className="py-2.5 px-3 font-medium text-right">Won / Visit</th>
+                        <th className="py-2.5 pr-4 font-medium">Team Member</th>
+                        <th className="py-2.5 px-3 font-medium text-right">Won Orders</th>
+                        <th className="py-2.5 px-3 font-medium text-right">Visits / Follow-up</th>
                         <th className="py-2.5 px-3 font-medium text-right">Overdue</th>
                         <th className="py-2.5 pl-3 font-medium">Status</th>
                       </tr>
@@ -801,14 +805,18 @@ export function ExecutiveVaultPage({ onExitHome }: ExecutiveVaultPageProps) {
                       {summary.staffSla.salesmen.map((s) => (
                         <tr key={s.userId} className="hover:bg-[var(--bg-linen)]/60 transition-colors">
                           <td className="py-3 pr-4">
-                            <p className="font-medium text-[var(--ink-primary)]">{s.fullName}</p>
+                            <p className="font-medium text-[var(--ink-primary)]">
+                              {s.fullName}
+                              {s.role === 'owner' ? ' (Owner)' : ''}
+                            </p>
                             <p className="text-xs text-[var(--ink-muted)]">{s.desk}</p>
                           </td>
                           <td className="py-3 px-3 text-right font-mono-code tabular-nums text-xs">
-                            {s.claimedCount}/{s.totalAssigned} ({s.claimRatePct}%)
+                            {s.convertedCount}
+                            {s.wonRevenueKes > 0 ? ` · KES ${Math.round(s.wonRevenueKes).toLocaleString('en-KE')}` : ''}
                           </td>
                           <td className="py-3 px-3 text-right font-mono-code tabular-nums text-xs">
-                            {s.visitBookedCount + s.convertedCount}
+                            {s.visitBookedCount} visit · {s.openFollowUpCount} call{s.lostCount > 0 ? ` · ${s.lostCount} lost` : ''}
                           </td>
                           <td className="py-3 px-3 text-right font-mono-code tabular-nums text-xs">
                             {s.overdueCount > 0 ? `${s.overdueCount} (${s.overdueLeadCodes.join(', ')})` : '0'}
@@ -1065,7 +1073,7 @@ export function ExecutiveVaultPage({ onExitHome }: ExecutiveVaultPageProps) {
                     <span className="font-mono-code tabular-nums font-medium">{formatKes(summary.revenue.totalDepositsRecordedKes)}</span>
                   </div>
                   <div className="py-2.5 flex justify-between">
-                    <span className="text-[var(--ink-secondary)]">Open Balances Remaining</span>
+                    <span className="text-[var(--ink-secondary)]">Owed on Active Orders</span>
                     <span className="font-mono-code tabular-nums font-semibold text-[var(--status-amber)]">
                       {formatKes(summary.revenue.outstandingBalancesKes)}
                     </span>
@@ -1162,44 +1170,100 @@ export function ExecutiveVaultPage({ onExitHome }: ExecutiveVaultPageProps) {
           </section>
 
           <section className="border border-[var(--border-hairline)] rounded-xl bg-white/70 p-6 space-y-4">
-            <div className="flex items-baseline justify-between gap-4">
+            <div className="flex flex-wrap items-baseline justify-between gap-4">
               <h2 className="font-serif-editorial text-2xl font-semibold text-[var(--ink-primary)]">
-                Low-Stock Roll Watchlist
+                Inventory &amp; Reorder Watchlist
               </h2>
               <span className="text-xs text-[var(--ink-muted)] tabular-nums">
-                Below {summary.inventory.lowStockThresholdMeters}m · {summary.inventory.totalUnreservedMeters.toLocaleString()}m unreserved total
+                SKUs under {summary.inventory.lowStockThresholdMeters}m (total or best dye lot) · {summary.inventory.totalUnreservedMeters.toLocaleString()}m total available across {summary.inventory.totalRollsCount} rolls
               </span>
             </div>
-            {summary.inventory.lowStockRolls.length === 0 ? (
-              <p className="text-sm text-[var(--ink-secondary)]">All fabric rolls are above the configured low-stock threshold.</p>
+            {summary.inventory.lowStockFabrics.length === 0 &&
+            summary.inventory.flaggedLowFabrics.length === 0 &&
+            summary.inventory.remnantRolls.length === 0 ? (
+              <p className="text-sm text-[var(--ink-secondary)]">
+                All fabrics have healthy stock above {summary.inventory.lowStockThresholdMeters}m in a single dye lot and none are flagged low.
+              </p>
             ) : (
-              <div className="overflow-x-auto">
-                <table className="w-full text-left border-collapse text-sm">
-                  <thead>
-                    <tr className="border-b border-[var(--border-hairline)] text-xs text-[var(--ink-muted)]">
-                      <th className="py-2 pr-4 font-medium">Roll Code</th>
-                      <th className="py-2 px-3 font-medium">Fabric</th>
-                      <th className="py-2 px-3 font-medium">Dye Lot</th>
-                      <th className="py-2 px-3 font-medium text-right">Reserved</th>
-                      <th className="py-2 pl-3 font-medium text-right">Unreserved</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-[var(--border-hairline)]">
-                    {summary.inventory.lowStockRolls.map((r) => (
-                      <tr key={r.rollId}>
-                        <td className="py-2.5 pr-4 font-mono-code text-xs font-semibold">{r.rollCode}</td>
-                        <td className="py-2.5 px-3 text-xs text-[var(--ink-primary)]">
-                          {r.fabricSku} · {r.fabricName}
-                        </td>
-                        <td className="py-2.5 px-3 font-mono-code text-xs text-[var(--ink-muted)]">{r.dyeLot}</td>
-                        <td className="py-2.5 px-3 text-right font-mono-code text-xs tabular-nums">{r.reservedMeters.toFixed(1)}m</td>
-                        <td className="py-2.5 pl-3 text-right font-mono-code text-xs font-semibold text-[var(--status-crimson)] tabular-nums">
-                          {r.unreservedMeters.toFixed(1)}m
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
+              <div className="space-y-4">
+                {summary.inventory.lowStockFabrics.length === 0 && summary.inventory.flaggedLowFabrics.length === 0 && (
+                  <p className="text-sm text-[var(--cta-emerald)] font-medium">
+                    All {summary.inventory.publishedFabricsCount} items are in stock (≥{summary.inventory.lowStockThresholdMeters}m per dye lot — no reorders needed).
+                  </p>
+                )}
+
+                {summary.inventory.lowStockFabrics.length > 0 && (
+                  <div className="overflow-x-auto">
+                    <table className="w-full text-left border-collapse text-sm">
+                      <thead>
+                        <tr className="border-b border-[var(--border-hairline)] text-xs text-[var(--ink-muted)]">
+                          <th className="py-2 pr-4 font-medium">SKU</th>
+                          <th className="py-2 px-3 font-medium">Fabric</th>
+                          <th className="py-2 px-3 font-medium">Reason</th>
+                          <th className="py-2 px-3 font-medium text-right">Best Dye Lot</th>
+                          <th className="py-2 pl-3 font-medium text-right">Total Unreserved</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-[var(--border-hairline)]">
+                        {summary.inventory.lowStockFabrics.map((f) => (
+                          <tr key={f.fabricId}>
+                            <td className="py-2.5 pr-4 font-mono-code text-xs font-semibold">{f.fabricSku}</td>
+                            <td className="py-2.5 px-3 text-xs text-[var(--ink-primary)]">
+                              {f.fabricName} ({f.rollCount} roll{f.rollCount === 1 ? '' : 's'})
+                            </td>
+                            <td className="py-2.5 px-3 text-xs font-semibold text-[var(--status-crimson)]">
+                              {f.reason === 'dye_lot_fragmented'
+                                ? `Best lot < ${summary.inventory.lowStockThresholdMeters}m`
+                                : `Total < ${summary.inventory.lowStockThresholdMeters}m`}
+                            </td>
+                            <td className="py-2.5 px-3 text-right font-mono-code text-xs tabular-nums">
+                              {f.bestDyeLot ?? '—'} ({f.maxDyeLotMeters.toFixed(1)}m)
+                            </td>
+                            <td className="py-2.5 pl-3 text-right font-mono-code text-xs font-semibold text-[var(--status-crimson)] tabular-nums">
+                              {f.totalUnreservedMeters.toFixed(1)}m
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+
+                {summary.inventory.flaggedLowFabrics.length > 0 && (
+                  <div className="rounded-lg border border-[var(--status-amber)]/35 bg-[var(--bg-linen)] p-4 space-y-2">
+                    <p className="text-xs font-semibold text-[var(--status-amber)]">Manually Flagged Low</p>
+                    <ul className="divide-y divide-[var(--border-hairline)] text-xs">
+                      {summary.inventory.flaggedLowFabrics.map((f) => (
+                        <li key={f.fabricId} className="py-1.5 flex items-center justify-between gap-3">
+                          <span className="font-mono-code font-semibold text-[var(--ink-primary)]">
+                            {f.fabricSku} · {f.fabricName}
+                          </span>
+                          <span className="tabular-nums text-[var(--ink-secondary)]">{f.unreservedMeters.toFixed(1)}m available (marked manually)</span>
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+                )}
+
+                {summary.inventory.remnantRolls.length > 0 && (
+                  <div className="rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-linen)] p-4 space-y-2">
+                    <p className="text-xs font-semibold text-[var(--ink-secondary)]">
+                      End-of-Roll Remnants (Cut First — Parent SKU Still In Stock)
+                    </p>
+                    <ul className="divide-y divide-[var(--border-hairline)] text-xs">
+                      {summary.inventory.remnantRolls.map((r) => (
+                        <li key={r.rollId} className="py-1.5 flex items-center justify-between gap-3">
+                          <span className="text-[var(--ink-primary)]">
+                            <span className="font-mono-code font-semibold">{r.rollCode}</span> · {r.fabricName} (Lot {r.dyeLot})
+                          </span>
+                          <span className="tabular-nums text-[var(--ink-muted)]">
+                            {r.unreservedMeters.toFixed(1)}m on bolt · {r.skuTotalMeters.toFixed(1)}m total in SKU
+                          </span>
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+                )}
               </div>
             )}
           </section>
@@ -1216,6 +1280,16 @@ export function ExecutiveVaultPage({ onExitHome }: ExecutiveVaultPageProps) {
             setAuthError('Your session expired. Sign in again.');
           }}
           onDataChanged={() => fetchSummary(token)}
+        />
+      )}
+
+      {/* TAB: FULL ON-DEMAND REPORT & COLORFUL PDF */}
+      {activeTab === 'fullreport' && (
+        <ComprehensiveReportsPanel
+          mode="executive"
+          executiveToken={token}
+          defaultShowFullReport
+          onNotify={(msg) => setWaNotice(msg)}
         />
       )}
 

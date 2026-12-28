@@ -16,9 +16,6 @@ const StaffAuthGate = lazy(() => import('./components/auth/StaffAuthGate.tsx').t
 const ExecutiveVaultPage = lazy(() =>
   import('./components/executive/ExecutiveVaultPage.tsx').then((m) => ({ default: m.ExecutiveVaultPage }))
 );
-const FundiWorkbench = lazy(() =>
-  import('./components/fundi/FundiWorkbench.tsx').then((m) => ({ default: m.FundiWorkbench }))
-);
 const OrderTrackerPage = lazy(() =>
   import('./components/tracker/OrderTrackerPage.tsx').then((m) => ({ default: m.OrderTrackerPage }))
 );
@@ -289,6 +286,30 @@ export default function App() {
     document.getElementById('estimator')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
   };
 
+  if (route.page === 'admin') {
+    return (
+      <Suspense fallback={<RouteSkeleton />}>
+        <StaffAuthGate
+          title="Shop Owner Sign In"
+          subtitle="Sign in with the owner Google account to manage orders, fabrics, prices, and shop settings."
+          allowedRoles={['owner']}
+        >
+          {({ signOut }) => (
+            <AdminCockpit
+              initialTab={route.tab}
+              heroImageUrl={heroImageUrl ?? undefined}
+              gallery={gallery}
+              onSignOut={signOut}
+              onNavigate={(to) => navigate(to)}
+              onNavigateTrack={(token) => navigate(`/track/${token}`)}
+              onCatalogUpdated={refreshStorefront}
+            />
+          )}
+        </StaffAuthGate>
+      </Suspense>
+    );
+  }
+
   return (
     <AtelierShell route={route} navigate={navigate} onOpenTradeGate={() => navigate('/wholesale')}>
       {route.page === 'home' && (
@@ -372,24 +393,6 @@ export default function App() {
           />
         )}
 
-        {route.page === 'admin' && (
-          <StaffAuthGate
-            title="Shop Owner Sign In"
-            subtitle="Sign in with the owner Google account to manage orders, fabrics, prices, and shop settings."
-            allowedRoles={['owner']}
-          >
-            {({ signOut }) => (
-              <AdminCockpit
-                heroImageUrl={heroImageUrl ?? undefined}
-                gallery={gallery}
-                onSignOut={signOut}
-                onNavigateTrack={(token) => navigate(`/track/${token}`)}
-                onCatalogUpdated={refreshStorefront}
-              />
-            )}
-          </StaffAuthGate>
-        )}
-
         {route.page === 'executive' && (
           <StaffAuthGate
             title="Executive Vault Sign In"
@@ -406,13 +409,15 @@ export default function App() {
 
         {route.page === 'staff' && (
           <StaffAuthGate
-            title="Staff Follow-Up Desk"
-            subtitle="Sign in with an approved staff Google account to follow up customer inquiries."
-            allowedRoles={['owner', 'staff']}
+            title="Staff Sales & Service Desk"
+            subtitle="Sign in with an approved OWNER or REP Google account to manage leads, quotes, payments, and order handoffs."
+            allowedRoles={['owner', 'rep', 'staff']}
           >
-            {({ signOut }) => (
+            {({ user, signOut }) => (
               <StaffDeskView
                 enabled={publicFlags.enableStaffDesk}
+                currentUserRole={user.role === 'owner' ? 'OWNER' : 'REP'}
+                currentUserName={user.fullName || user.email}
                 onSignOut={signOut}
                 onNavigateHome={() => navigate('/')}
               />
@@ -420,22 +425,13 @@ export default function App() {
           </StaffAuthGate>
         )}
 
-        {route.page === 'fundi' &&
-          (!publicFlags.enableFundiWorkbench ? (
-            <ModuleDisabledNotice
-              title="Module Not Enabled"
-              message="The Fundi QR Tailoring workbench is turned off for this shop. Turn it on in Simple Settings when you are ready to track floor tickets."
-              onBack={() => navigate('/')}
-            />
-          ) : (
-            <StaffAuthGate
-              title="Fundi Floor Workbench"
-              subtitle="Sign in with your team Google account to view QR cut-sheets and upload tailoring proof photos."
-              allowedRoles={['owner', 'staff', 'fundi']}
-            >
-              {() => <FundiWorkbench ticketId={route.ticketId} onNavigate={(to) => navigate(to)} />}
-            </StaffAuthGate>
-          ))}
+        {route.page === 'fundi' && (
+          <ModuleDisabledNotice
+            title="Internal Tailoring Queue Retired"
+            message="This shop works directly with external fundis. Share the WhatsApp External Fundi Spec Sheet from an order in the Pipeline instead."
+            onBack={() => navigate('/')}
+          />
+        )}
 
         {route.page === 'terms' && <TermsPrivacyPage onBack={() => navigate('/')} />}
 

@@ -17,13 +17,13 @@
   /* Ink & Typographic Contrast */
   --ink-primary: #1C1917;
   --ink-secondary: #57514B;
-  --ink-muted: #8A8178;
+  --ink-muted: #665E56;
   --ink-on-dark: #F7F4EF;
   --ink-on-dark-muted: #ABA296;
 
   /* Brand & Semantic Conversion Accents */
   --accent-brass: #B8925A;
-  --accent-brass-hover: #9E7A45;
+  --accent-brass-hover: #7A5C30;
   --accent-brass-soft: rgba(184, 146, 90, 0.12);
 
   --cta-emerald: #14593E;
@@ -31,7 +31,7 @@
   --cta-emerald-soft: rgba(20, 89, 62, 0.10);
 
   /* Telemetry & Risk States */
-  --status-amber: #C27803;
+  --status-amber: #925700;
   --status-amber-bg: #FEF3C7;
   --status-crimson: #9B2C2C;
   --status-crimson-bg: #FEE2E2;

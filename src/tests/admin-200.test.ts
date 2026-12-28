@@ -252,9 +252,12 @@ describe('Al-Noor WhatsApp Admin Feature — 200-Case Comprehensive Suite', () =
       });
       expect(staff.replyText).toContain('escalated');
     });
-    it('037. Staff check includes conversion counts per salesman', async () => {
+    it('037. Staff check includes plain-English won and visit counts per team member', async () => {
       const r = await handleWhatsAppAdminMessage({ senderPhone: OWNER, text: 'team performance', ...FAST_OPTS });
-      expect(r.replyText).toContain('converted/visit');
+      expect(r.replyText).toContain('Won:');
+      expect(r.replyText).toContain('Visits booked:');
+      expect(r.replyText).not.toContain('converted/visit');
+      expect(r.replyText).not.toContain('claimed');
     });
     it('038. Staff check when all leads are claimed reports "within the 15-minute response SLA"', async () => {
       for (const l of db.listLeads()) {
@@ -501,10 +504,11 @@ describe('Al-Noor WhatsApp Admin Feature — 200-Case Comprehensive Suite', () =
       expect(r.commandType).toBe('STOCK_CHECK');
       expect(r.replyText).toContain('LIN-140');
     });
-    it('070. "low stock" shortcut returns critical rolls', async () => {
+    it('070. "low stock" shortcut distinguishes healthy SKUs and cut-first remnants', async () => {
       const r = await handleWhatsAppAdminMessage({ senderPhone: OWNER, text: 'low stock', ...FAST_OPTS });
       expect(r.commandType).toBe('STOCK_CHECK');
-      expect(r.replyText).toContain('Low Stock Rolls');
+      expect(r.replyText).toContain('End-of-Roll Remnants');
+      expect(r.replyText).toContain('BLK-201-R02');
     });
     it('071. "List sheer fabrics" filters sheer category', async () => {
       const r = await handleWhatsAppAdminMessage({ senderPhone: OWNER, text: 'List sheer fabrics', ...FAST_OPTS });
@@ -588,7 +592,8 @@ describe('Al-Noor WhatsApp Admin Feature — 200-Case Comprehensive Suite', () =
       expect(r.catalogTrace?.parsed.rollCount).toBe(60);
       expect(r.catalogTrace?.whatsappConfirmationCard.statusLabel).toBe('BLOCKED_MISSING_PRICE');
     });
-    it('082. Server session completes "1800metres..." draft when admin simply replies "1850" (without passing pendingDraftText)', async () => {
+    it('082. Server session completes "1800metres..." draft when admin simply replies "1850" then confirms (without passing pendingDraftText)', async () => {
+      const beforeCount = db.listFabrics(true).length;
       await handleWhatsAppAdminMessage({
         senderPhone: OWNER,
         text: 'Turkish velvet curtains 1800metres new stock, installation example pics are above',
@@ -598,13 +603,23 @@ describe('Al-Noor WhatsApp Admin Feature — 200-Case Comprehensive Suite', () =
         ],
         ...FAST_OPTS,
       });
-      const r2 = await handleWhatsAppAdminMessage({
+      const preview = await handleWhatsAppAdminMessage({
         senderPhone: OWNER,
         text: '1850',
         ...FAST_OPTS,
       });
+      expect(preview.commandType).toBe('ADD_PRODUCT');
+      expect(preview.intentStage).toBe('session_followup');
+      expect(preview.awaitingFollowUp).toBe(true);
+      expect(db.listFabrics(true).length).toBe(beforeCount); // Zero writes before confirm!
+      const r2 = await handleWhatsAppAdminMessage({
+        senderPhone: OWNER,
+        text: 'confirm',
+        interactiveReplyId: 'np_confirm_publish',
+        ...FAST_OPTS,
+      });
       expect(r2.commandType).toBe('ADD_PRODUCT');
-      expect(r2.intentStage).toBe('session_followup');
+      expect(r2.awaitingFollowUp).toBe(false);
       expect(r2.catalogTrace?.savedFabric?.retailPriceKes).toBe(1850);
       expect(r2.catalogTrace?.savedFabric?.media.uploadedPhotoUrl).toBe('data:image/png;base64,SWATCH');
       expect(r2.catalogTrace?.savedInstallation?.uploadedImageUrl).toBe('data:image/png;base64,INSTALL');
@@ -1123,23 +1138,32 @@ describe('Al-Noor WhatsApp Admin Feature — 200-Case Comprehensive Suite', () =
       expect(db.getFabricBySku('BLK-201')?.retailPriceKes).toBe(2100);
       expect(db.getFabricBySku('TRK-108')?.retailPriceKes).toBe(1800);
     });
-    it('149. Replying "retail 1950" completes 2-step pending product draft', async () => {
+    it('149. Replying "retail 1950" completes 2-step pending product draft and publishes after confirm', async () => {
+      const beforeCount = db.listFabrics(true).length;
       await handleWhatsAppAdminMessage({
         senderPhone: OWNER,
         text: 'Turkish velvet curtains 900metres new stock',
         ...FAST_OPTS,
       });
-      const r2 = await handleWhatsAppAdminMessage({ senderPhone: OWNER, text: 'retail 1950', ...FAST_OPTS });
+      const preview = await handleWhatsAppAdminMessage({ senderPhone: OWNER, text: 'retail 1950', ...FAST_OPTS });
+      expect(preview.commandType).toBe('ADD_PRODUCT');
+      expect(preview.awaitingFollowUp).toBe(true);
+      expect(db.listFabrics(true).length).toBe(beforeCount);
+      const r2 = await handleWhatsAppAdminMessage({ senderPhone: OWNER, text: 'confirm', ...FAST_OPTS });
       expect(r2.commandType).toBe('ADD_PRODUCT');
       expect(r2.catalogTrace?.savedFabric?.retailPriceKes).toBe(1950);
     });
-    it('150. Replying "kes 1890" completes 2-step pending product draft', async () => {
+    it('150. Replying "kes 1890" completes 2-step pending product draft and publishes after confirm', async () => {
+      const beforeCount = db.listFabrics(true).length;
       await handleWhatsAppAdminMessage({
         senderPhone: OWNER,
         text: 'Turkish velvet curtains 600metres new stock',
         ...FAST_OPTS,
       });
-      const r2 = await handleWhatsAppAdminMessage({ senderPhone: OWNER, text: 'kes 1890', ...FAST_OPTS });
+      const preview = await handleWhatsAppAdminMessage({ senderPhone: OWNER, text: 'kes 1890', ...FAST_OPTS });
+      expect(preview.awaitingFollowUp).toBe(true);
+      expect(db.listFabrics(true).length).toBe(beforeCount);
+      const r2 = await handleWhatsAppAdminMessage({ senderPhone: OWNER, text: 'confirm', ...FAST_OPTS });
       expect(r2.catalogTrace?.savedFabric?.retailPriceKes).toBe(1890);
     });
     it('151. Session reset clears via clearWhatsAppAdminSessions(db)', async () => {
@@ -1318,8 +1342,8 @@ describe('Al-Noor WhatsApp Admin Feature — 200-Case Comprehensive Suite', () =
       const c = deterministicClassifyAdminIntent(longText);
       expect(c.intent).toBe('UPDATE_PRICE');
     });
-    it('175. Catalog LLM override inside ADD_PRODUCT succeeds and saves high-confidence item', async () => {
-      const r = await handleWhatsAppAdminMessage({
+    it('175. Catalog LLM override inside ADD_PRODUCT previews high-confidence item and saves exact SKU on confirm', async () => {
+      const preview = await handleWhatsAppAdminMessage({
         senderPhone: OWNER,
         text: 'new stock arrived velvet',
         intentLlmOverride: async () => JSON.stringify({ intent: 'ADD_PRODUCT', confidence: 0.95 }),
@@ -1337,8 +1361,16 @@ describe('Al-Noor WhatsApp Admin Feature — 200-Case Comprehensive Suite', () =
             confidenceScore: 0.96,
           }),
       });
-      expect(r.catalogTrace?.stageUsed).toBe('llm_gemini');
-      expect(r.catalogTrace?.autoPublishEligible).toBe(true);
+      expect(preview.catalogTrace?.stageUsed).toBe('llm_gemini');
+      expect(preview.catalogTrace?.autoPublishEligible).toBe(true);
+      expect(preview.awaitingFollowUp).toBe(true);
+      expect(db.getFabricBySku('TRK-888')).toBeUndefined(); // Zero writes before confirm!
+      const confirmed = await handleWhatsAppAdminMessage({
+        senderPhone: OWNER,
+        text: 'confirm',
+        interactiveReplyId: 'np_confirm_publish',
+      });
+      expect(confirmed.awaitingFollowUp).toBe(false);
       expect(db.getFabricBySku('TRK-888')?.retailPriceKes).toBe(2400);
     });
     it('176. Gemini classification confidence propagates to AdminBotReply', async () => {
@@ -1546,8 +1578,8 @@ describe('Al-Noor WhatsApp Admin Feature — 200-Case Comprehensive Suite', () =
       expect(json.commandType).toBe('UPDATE_PRICE');
       expect(db.getFabricBySku('TRK-104')?.retailPriceKes).toBe(2390);
     });
-    it('193. POST /api/whatsapp/admin-command HTTP 2-photo upload updates GET /api/storefront gallery', async () => {
-      await fetch(`${baseUrl}/api/whatsapp/admin-command`, {
+    it('193. POST /api/whatsapp/admin-command HTTP 2-photo upload updates GET /api/storefront gallery after confirm', async () => {
+      const previewRes = await fetch(`${baseUrl}/api/whatsapp/admin-command`, {
         method: 'POST',
         headers: authHeaders(true),
         body: JSON.stringify({
@@ -1557,6 +1589,21 @@ describe('Al-Noor WhatsApp Admin Feature — 200-Case Comprehensive Suite', () =
             { name: 's.png', dataUrl: 'data:image/png;base64,SWATCH' },
             { name: 'i.png', dataUrl: 'data:image/png;base64,INSTALL' },
           ],
+          simulateFault: 'timeout',
+        }),
+      });
+      const preview = await previewRes.json();
+      expect(preview.awaitingFollowUp).toBe(true);
+      expect(preview.interactive?.kind).toBe('buttons');
+
+      // Confirm via native interactiveReplyId
+      await fetch(`${baseUrl}/api/whatsapp/admin-command`, {
+        method: 'POST',
+        headers: authHeaders(true),
+        body: JSON.stringify({
+          senderPhone: OWNER,
+          text: 'Confirm & Publish',
+          interactiveReplyId: 'np_confirm_publish',
           simulateFault: 'timeout',
         }),
       });

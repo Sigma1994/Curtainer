@@ -63,7 +63,11 @@ export function requireStaffRole(allowedRoles: StaffRole[]) {
         res.status(403).json({ error: message });
         return;
       }
-      if (!allowedRoles.includes(profile.role)) {
+      const roleAllowed =
+        allowedRoles.includes(profile.role) ||
+        (profile.role === 'rep' && allowedRoles.includes('staff')) ||
+        (profile.role === 'staff' && allowedRoles.includes('rep'));
+      if (!roleAllowed) {
         res.status(403).json({ error: `Role '${profile.role}' cannot access this endpoint.` });
         return;
       }
@@ -80,7 +84,7 @@ export function requireStaffRole(allowedRoles: StaffRole[]) {
  * Optional staff authentication helper for routes that serve public clients after
  * verification while letting signed-in staff bypass extra client prompts.
  */
-export async function tryVerifyStaffBearer(req: Request, allowedRoles: StaffRole[] = ['owner', 'staff', 'fundi']): Promise<StaffProfile | null> {
+export async function tryVerifyStaffBearer(req: Request, allowedRoles: StaffRole[] = ['owner', 'rep', 'staff', 'fundi']): Promise<StaffProfile | null> {
   const token = extractBearer(req);
   if (!token) return null;
 
@@ -103,7 +107,11 @@ export async function tryVerifyStaffBearer(req: Request, allowedRoles: StaffRole
       email: decoded.email ?? '',
       fullName: decoded.name ?? decoded.email ?? 'Staff User',
     });
-    if (!profile.isActive || !allowedRoles.includes(profile.role)) return null;
+    const roleAllowed =
+      allowedRoles.includes(profile.role) ||
+      (profile.role === 'rep' && allowedRoles.includes('staff')) ||
+      (profile.role === 'staff' && allowedRoles.includes('rep'));
+    if (!profile.isActive || !roleAllowed) return null;
     return profile;
   } catch {
     return null;

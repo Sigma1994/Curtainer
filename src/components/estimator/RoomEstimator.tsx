@@ -13,6 +13,7 @@ import {
 } from 'lucide-react';
 import { calculateRoomQuote, type ShopPricingRules, type WindowSpecInput } from '../../lib/curtain-math.ts';
 import type { SourceChannel } from '../../lib/db/types.ts';
+import { getFloorPriceKes } from '../../lib/order-lifecycle.ts';
 import { formatKes } from '../../lib/router.ts';
 import type { EnrichedFabric } from '../storefront/CollectionGrid.tsx';
 import { TabularKes } from '../ui/AtelierPrimitives.tsx';
@@ -687,6 +688,41 @@ export function RoomEstimator({
             <p className="mt-1 text-xs text-[var(--cta-emerald)] font-medium">
               Includes tailoring &amp; Nairobi fitting · KES 1,000 visit fee 100% credited to your bill
             </p>
+
+            {/* Live Pleat & Drop Summary Card */}
+            {(() => {
+              const selectedFab = fabrics.find((f) => f.id === activeWin.fabricId);
+              const floorPerM = selectedFab
+                ? getFloorPriceKes(selectedFab.retailPriceKes, selectedFab.wholesaleTiers?.tier1_1_4)
+                : 0;
+              const pleatLabel = activeWin.pleatStyle === 'french_pleat'
+                ? 'Pinch Pleat'
+                : activeWin.pleatStyle === 'ripple_wave'
+                  ? 'Wave Fold'
+                  : 'Eyelet';
+              return (
+                <div className="mt-4 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-linen)] p-3 text-xs space-y-1.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-semibold text-[var(--ink-primary)]">
+                      {activeWin.label}: {activeWin.widthCm} × {activeWin.heightCm} cm
+                    </span>
+                    <span className="font-mono-code text-[var(--ink-secondary)] tabular-nums">
+                      {activeWin.fullness.toFixed(1)}x {pleatLabel}
+                    </span>
+                  </div>
+                  <p className="text-[11px] text-[var(--ink-secondary)] tabular-nums">
+                    Main: {activeWindowCalc?.mainMeters.toFixed(1)}m
+                    {activeWin.includeSheer ? ` · Sheer: ${activeWindowCalc?.sheerMeters.toFixed(1)}m` : ''}
+                    {activeWin.includeBlackoutLining ? ' · Blackout lining' : ''}
+                  </p>
+                  {selectedFab && floorPerM > 0 && (
+                    <p className="text-[11px] text-[var(--ink-muted)] tabular-nums">
+                      Rate {formatKes(selectedFab.retailPriceKes)}/m · Shop floor {formatKes(floorPerM)}/m (lower discounts require owner approval)
+                    </p>
+                  )}
+                </div>
+              );
+            })()}
 
             {/* Collapsible Price Breakdown */}
             <div className="mt-4 border-t border-b border-[var(--border-hairline)] py-3">

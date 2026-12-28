@@ -403,4 +403,147 @@ describe('Eastleigh Simple Edition — Admin-Only WhatsApp Bot, Security & Math'
       expect(u2.isActive).toBe(false);
     }
   });
+
+  it('audit fixes: overview adminWhatsappPhones + EAT paidTodayKes, owner-only bot routes, mixed-unit parser, tracker sync, rollLengthM sync, self-revoke guard', async () => {
+    // 1. parseMeasurementsFromText: colons, "and", and independent mixed units
+    const colonAnd = parseMeasurementsFromText('Lounge: 305x258cm and Master: 182x241cm');
+    expect(colonAnd.windows).toEqual([
+      { label: 'Lounge', widthCm: 305, heightCm: 258 },
+      { label: 'Master', widthCm: 182, heightCm: 241 },
+    ]);
+    const mixed = parseMeasurementsFromText('Salon 3m by 260cm; Study 3.1 x 2.6');
+    expect(mixed.windows).toEqual([
+      { label: 'Salon', widthCm: 300, heightCm: 260 },
+      { label: 'Study', widthCm: 310, heightCm: 260 },
+    ]);
+
+    // 2. staff blocked (403) on /api/whatsapp/admin-command and /api/whatsapp/ingest
+    const verifySpy = vi.spyOn(adminAuth, 'verifyIdToken').mockImplementation(async (tok: string) => {
+      if (tok === 'staff-tok') {
+        return { uid: 'uid-staff', email: 'desk2@alnoor.test', name: 'Desk Staff' } as never;
+      }
+      throw new Error('bad token');
+    });
+    approveLocalStaffEmail('desk2@alnoor.test', 'staff', 'Desk Staff');
+
+    const staffCmd = await fetch(`${baseUrl}/api/whatsapp/admin-command`, {
+      method: 'POST',
+      headers: { Authorization: 'Bearer staff-tok', 'Content-Type': 'application/json' },
+      body: JSON.stringify({ senderPhone: OWNER, text: '#ORD-8821 ready for installation' }),
+    });
+    expect(staffCmd.status).toBe(403);
+
+    const staffIngest = await fetch(`${baseUrl}/api/whatsapp/ingest`, {
+      method: 'POST',
+      headers: { Authorization: 'Bearer staff-tok', 'Content-Type': 'application/json' },
+      body: JSON.stringify({ transcript: 'New velvet 1800' }),
+    });
+    expect(staffIngest.status).toBe(403);
+    verifySpy.mockRestore();
+
+    // 3. GET /api/admin/overview includes adminWhatsappPhones & filters paidTodayKes by Africa/Nairobi date
+    const { token } = issueExecutiveSessionToken();
+    const ownerHeaders = { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' };
+
+    const raw = db.getRawState();
+    const todayEatIso = new Date().toISOString();
+    const oldDateIso = '2020-01-10T09:00:00.000Z';
+    raw.mpesaTransactions.push(
+      {
+        id: 'tx-today-test',
+        shopId: 'shop-alnoor',
+        phone: OWNER,
+        amountKes: 4500,
+        purpose: 'balance',
+        status: 'completed',
+        createdAt: todayEatIso,
+      },
+      {
+        id: 'tx-old-test',
+        shopId: 'shop-alnoor',
+        phone: OWNER,
+        amountKes: 99999,
+        purpose: 'balance',
+        status: 'completed',
+        createdAt: oldDateIso,
+      }
+    );
+
+    // 3. PATCH /api/shop/settings saves adminWhatsappPhones and GET /api/admin/overview returns them (no silent wipe)
+    const saveSettingsRes = await fetch(`${baseUrl}/api/shop/settings`, {
+      method: 'PATCH',
+      headers: ownerHeaders,
+      body: JSON.stringify({ adminWhatsappPhones: ['0722884100', '0711223344'] }),
+    });
+    expect(saveSettingsRes.status).toBe(200);
+
+    const overviewRes = await fetch(`${baseUrl}/api/admin/overview`, { headers: ownerHeaders });
+    expect(overviewRes.status).toBe(200);
+    const overview = await overviewRes.json();
+    expect(overview.shop.adminWhatsappPhones).toEqual(['254722884100', '254711223344']);
+    expect(overview.kpis.paidTodayKes).toBeGreaterThanOrEqual(4500);
+    expect(overview.kpis.paidTodayKes).toBeLessThan(overview.kpis.totalCollectedKes);
+    expect(overview.kpis.totalCollectedKes).toBeGreaterThanOrEqual(overview.kpis.paidTodayKes + 99999);
+
+    // 4. UPDATE_MEASURES syncs orderItems AND /api/orders/track/:token returns updated measuredWindows, items & deliveryNote
+    const order = db.getOrderById('ord-8821')!;
+    order.deliveryNote = 'Rider Musa 0722000111 leaving at 3pm';
+    await handleWhatsAppAdminMessage({
+      senderPhone: OWNER,
+      text: '#ORD-8821: Lounge 3m by 260cm and Dining 210x240cm',
+      ...FAST_OPTS,
+    });
+    const syncedItems = db.listOrderItems().filter((oi) => oi.orderId === order.id);
+    expect(syncedItems.length).toBeGreaterThanOrEqual(2);
+    expect(syncedItems[0]).toMatchObject({ windowLabel: 'Lounge', widthCm: 300, heightCm: 260 });
+    expect(syncedItems[1]).toMatchObject({ windowLabel: 'Dining', widthCm: 210, heightCm: 240 });
+
+    const trackRes = await fetch(`${baseUrl}/api/orders/track/${order.trackingToken}`, {
+      headers: ownerHeaders,
+    });
+    expect(trackRes.status).toBe(200);
+    const trackJson = await trackRes.json();
+    expect(trackJson.order.measuredWindows).toHaveLength(2);
+    expect(trackJson.order.deliveryNote).toBe('Rider Musa 0722000111 leaving at 3pm');
+    expect(trackJson.order.items[0]).toMatchObject({ windowLabel: 'Lounge', widthCm: 300, heightCm: 260 });
+
+    // 5. PATCH /api/fabrics/:id with rollLengthM updates availableMeters on untouched rolls (reservedMeters === 0)
+    const testFab = raw.fabrics[0];
+    raw.fabricRolls.push({
+      id: 'roll-untouched-test',
+      fabricId: testFab.id,
+      rollCode: 'TEST-UNTOUCHED',
+      dyeLot: 'LOT-Z',
+      initialMeters: 30,
+      availableMeters: 30,
+      reservedMeters: 0,
+      status: 'in_stock',
+      updatedAt: new Date().toISOString(),
+    });
+    const patchFab = await fetch(`${baseUrl}/api/fabrics/${testFab.id}`, {
+      method: 'PATCH',
+      headers: ownerHeaders,
+      body: JSON.stringify({ rollLengthM: 42 }),
+    });
+    expect(patchFab.status).toBe(200);
+    const untouchedAfter = raw.fabricRolls.find((r) => r.id === 'roll-untouched-test')!;
+    expect(untouchedAfter.initialMeters).toBe(42);
+    expect(untouchedAfter.availableMeters).toBe(42);
+
+    // 6. Owner self-revoke returns 400 on DELETE /api/admin/staff/:id
+    const staffListRes = await fetch(`${baseUrl}/api/admin/staff`, { headers: ownerHeaders });
+    const staffListJson = await staffListRes.json();
+    const meRes = await fetch(`${baseUrl}/api/auth/me`, { headers: ownerHeaders });
+    const meJson = await meRes.json();
+    const selfRow = (staffListJson.staff as Array<{ id: number; email: string }>).find(
+      (u) => u.email.toLowerCase() === String(meJson.user?.email ?? '').toLowerCase()
+    );
+    if (selfRow) {
+      const selfDel = await fetch(`${baseUrl}/api/admin/staff/${selfRow.id}`, {
+        method: 'DELETE',
+        headers: ownerHeaders,
+      });
+      expect(selfDel.status).toBe(400);
+    }
+  });
 });

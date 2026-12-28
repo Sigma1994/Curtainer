@@ -1,7 +1,14 @@
 import { GoogleGenAI } from '@google/genai';
 import { z } from 'zod';
 import { db, SHOP_ID, type AtelierRepository } from '../db/repository.ts';
-import type { Fabric, FabricCategory, InstallationGalleryItem } from '../db/types.ts';
+import type { Fabric, FabricCategory, FabricPhotoAsset, InstallationGalleryItem, PhotoRole } from '../db/types.ts';
+import {
+  assessPhotoQuality,
+  buildFabricPhotoAltText,
+  inferPhotoRoleFromCaption,
+  PHOTO_SLOT_SPECS,
+  upsertFabricPhotoAsset,
+} from '../media/photo-standards.ts';
 import { recordAiTelemetry } from '../telemetry.ts';
 
 export const ParsedCatalogSchema = z.object({
@@ -14,6 +21,7 @@ export const ParsedCatalogSchema = z.object({
   retailPriceKes: z.number().int().positive().nullable().optional().transform((v) => v ?? null),
   wholesaleBaseKes: z.number().int().positive().nullable().optional().transform((v) => v ?? null),
   rollCount: z.number().int().positive().nullable().optional().transform((v) => v ?? null),
+  metersPerRoll: z.number().positive().max(200).nullable().optional().transform((v) => v ?? null),
   totalMeters: z.number().positive().nullable().optional(),
   hasInstallationExamples: z.boolean().optional(),
   confidenceScore: z.number().min(0).max(1),
@@ -24,7 +32,9 @@ export type ParsedCatalog = z.infer<typeof ParsedCatalogSchema>;
 export interface UploadedWhatsAppMedia {
   name: string;
   dataUrl?: string;
-  roleHint?: 'product' | 'installation';
+  roleHint?: 'product' | PhotoRole;
+  width?: number;
+  height?: number;
 }
 
 export interface CatalogIngestTrace {
@@ -39,11 +49,23 @@ export interface CatalogIngestTrace {
   savedInstallation: InstallationGalleryItem | null;
   rollsCreated: number;
   attachedImagesCount: number;
+  photoSummary?: {
+    count: number;
+    roles: Array<{ role: PhotoRole; label: string }>;
+    warnings: string[];
+  };
   whatsappConfirmationCard: {
     title: string;
     body: string;
     buttons: ['Publish Now', 'Edit Price', 'Cancel'];
-    statusLabel: 'AUTO_PUBLISHED' | 'DRAFT_NEEDS_CONFIRMATION' | 'BLOCKED_MISSING_PRICE';
+    statusLabel:
+      | 'AUTO_PUBLISHED'
+      | 'DRAFT_NEEDS_CONFIRMATION'
+      | 'BLOCKED_MISSING_PRICE'
+      | 'BLOCKED_MISSING_STOCK'
+      | 'BLOCKED_MISSING_PRICE_AND_STOCK'
+      | 'BLOCKED_MISSING_NAME'
+      | 'BLOCKED_MISSING_ALL_DETAILS';
   };
 }
 
@@ -166,14 +188,14 @@ export function deterministicRegexParse(transcript: string): ParsedCatalog {
   // 2) Price-per-meter syntax: "1800/m", "1800 per meter", "1800 per metre", "@ 1800", "kes 1800"
   let retailPriceKes: number | null = null;
   const retailSegment = text.match(
-    /(?:retail|bei|kes|shs?|price)\s*[:=@]?\s*([a-z0-9,\s]{1,28}?)(?=[,|.]|\bwholesale\b|\brolls?\b|\bblackout\b|$)/i
+    /\b(?:retail|bei|kes|shs?|price)\b\s*[:=@]?\s*([a-z0-9,\s]{1,28}?)(?=[,|.]|\bwholesale\b|\brolls?\b|\bblackout\b|$)/i
   );
   if (retailSegment) {
     retailPriceKes = parseSwahiliNumberPhrase(retailSegment[1]);
   }
   if (!retailPriceKes) {
     const perMeterMatch = text.match(
-      /(?:@|kes|shs?)?\s*(\d[\d,]{2,4})\s*(?:\/\s*m\b|per\s*(?:meter|metre|m)\b|a\s*meter\b)/i
+      /(?:@|\bkes\b|\bshs?\b)?\s*(\d[\d,]{2,4})\s*(?:\/\s*m\b|per\s*(?:meter|metre|m)\b|a\s*meter\b)/i
     );
     if (perMeterMatch) {
       retailPriceKes = parseInt(perMeterMatch[1].replace(/,/g, ''), 10);
@@ -195,7 +217,19 @@ export function deterministicRegexParse(transcript: string): ParsedCatalog {
     wholesaleBaseKes = parseSwahiliNumberPhrase(wholesaleSegment[1]);
   }
 
-  // Roll Count (explicit rolls OR derived from totalMeters / 30m standard Turkish roll)
+  // Explicit meters per roll e.g. "50m each", "50m per roll", "24 rolls x 50m", "24 rolls of 50m"
+  let metersPerRoll: number | null = null;
+  const perRollMatch =
+    text.match(/\b(\d{1,3}(?:\.\d{1,2})?)\s*m(?:eters?|etres?)?\s*(?:each|per\s*roll|\/\s*roll)\b/i) ??
+    text.match(/\b\d{1,3}\s*(?:new\s*)?rolls?\s*(?:x|×|of|@)\s*(\d{1,3}(?:\.\d{1,2})?)\s*m\b/i);
+  if (perRollMatch) {
+    const val = parseFloat(perRollMatch[1]);
+    if (Number.isFinite(val) && val >= 5 && val <= 200) {
+      metersPerRoll = Number(val.toFixed(1));
+    }
+  }
+
+  // Roll Count (explicit rolls OR derived from totalMeters / metersPerRoll or 30m default)
   let rollCount: number | null = null;
   const rollsBefore = text.match(/\b(\d{1,3})\s*rolls?\b/i);
   const rollsAfter = text.match(
@@ -206,17 +240,26 @@ export function deterministicRegexParse(transcript: string): ParsedCatalog {
   } else if (rollsAfter) {
     rollCount = parseSwahiliNumberPhrase(rollsAfter[1]);
   } else if (totalMeters && totalMeters >= 15) {
-    rollCount = Math.max(1, Math.round(totalMeters / 30));
+    rollCount = Math.max(1, Math.round(totalMeters / (metersPerRoll ?? 30)));
+  }
+
+  // Keep totalMeters, rollCount, and metersPerRoll mathematically consistent!
+  if (totalMeters && rollCount && rollCount > 0 && !metersPerRoll) {
+    const derived = Number((totalMeters / rollCount).toFixed(1));
+    if (derived >= 5 && derived <= 200) {
+      metersPerRoll = derived;
+    }
+  } else if (rollCount && metersPerRoll && !totalMeters) {
+    totalMeters = Number((rollCount * metersPerRoll).toFixed(1));
   }
 
   // Name extraction
   let name = 'Turkish Atelier Drape';
-  const pipeParts = text
-    .split('|')
-    .map((s) => s.trim())
-    .filter(Boolean);
-  if (pipeParts.length >= 2 && !/^(retail|wholesale|rolls|\d)/i.test(pipeParts[1])) {
-    name = pipeParts[1];
+  const parts = text.split(/[,|]/).map((s) => s.trim()).filter(Boolean);
+  if (parts.length > 0 && !/^(retail|wholesale|rolls|\d|[A-Z]{2,4}-\d{2,4})/i.test(parts[0])) {
+    name = parts[0];
+  } else if (parts.length >= 2 && !/^(retail|wholesale|rolls|\d)/i.test(parts[1])) {
+    name = parts[1];
   } else {
     const colorMatches = text.match(
       /\b(turkish|sultan|bursa|ottoman|royal|velvet|linen|silk|voile|blackout|curtains?|drapes?|chenille|olive|emerald|beige|charcoal|espresso|champagne|ivory|sand|navy|gold)\b/gi
@@ -252,6 +295,7 @@ export function deterministicRegexParse(transcript: string): ParsedCatalog {
     retailPriceKes,
     wholesaleBaseKes,
     rollCount,
+    metersPerRoll,
     totalMeters,
     hasInstallationExamples,
     confidenceScore: Number(Math.min(0.99, confidenceScore).toFixed(2)),
@@ -270,12 +314,12 @@ async function callGeminiWithTimeout(transcript: string, signal: AbortSignal): P
   });
 
   const interactionPromise = ai.interactions.create({
-    model: 'gemini-4-hydrogen',
+    model: 'gemini-3.5-flash-lite',
     system_instruction:
-      'Extract curtain fabric catalog metadata from Eastleigh Nairobi merchant WhatsApp text or voice notes (English, Swahili, Sheng). Note: "1800metres" without "/m" means total stock meters (convert to 30m rolls); "1800/m" or "kes 1800" means retailPriceKes. Detect if installation example photos are mentioned. Return strict JSON only. Never invent retailPriceKes.',
+      'Extract curtain fabric catalog metadata from Eastleigh Nairobi merchant WhatsApp text or voice notes (English, Swahili, Sheng). Note: "1800metres" without "/m" means total stock meters; if both totalMeters and rollCount are given, compute metersPerRoll = totalMeters / rollCount (e.g. 1200m and 24 rolls -> metersPerRoll: 50). "1800/m" or "kes 1800" means retailPriceKes. Detect if installation example photos are mentioned. Return strict JSON only. Never invent retailPriceKes.',
     input: transcript,
     store: false,
-    generation_config: { thinking_level: 'low' },
+    generation_config: { thinking_level: 'minimal' },
     response_format: {
       type: 'text',
       mime_type: 'application/json',
@@ -313,7 +357,7 @@ async function callGeminiWithTimeout(transcript: string, signal: AbortSignal): P
     const interaction = await Promise.race([interactionPromise, abortPromise]);
     recordAiTelemetry({
       feature: 'catalog_parser',
-      model: 'gemini-4-hydrogen',
+      model: 'gemini-3.5-flash-lite',
       latencyMs: Date.now() - startedAt,
       fallbackUsed: false,
       ok: true,
@@ -322,7 +366,7 @@ async function callGeminiWithTimeout(transcript: string, signal: AbortSignal): P
   } catch (err) {
     recordAiTelemetry({
       feature: 'catalog_parser',
-      model: 'gemini-4-hydrogen',
+      model: 'gemini-3.5-flash-lite',
       latencyMs: Date.now() - startedAt,
       fallbackUsed: true,
       ok: false,
@@ -340,68 +384,95 @@ export async function ingestWhatsAppCatalogMessage(
     timeoutMs?: number;
     simulateFault?: 'none' | 'timeout' | 'malformed_json';
     images?: UploadedWhatsAppMedia[];
+    dryRun?: boolean;
+    forcePublish?: boolean;
+    preParsed?: ParsedCatalog;
+    preParsedStage?: 'llm_gemini' | 'deterministic_regex_fallback';
   }
 ): Promise<CatalogIngestTrace> {
   const repo = options?.repo ?? db;
-  const timeoutMs = options?.timeoutMs ?? 4000;
+  const timeoutMs = options?.timeoutMs ?? 3500;
   const start = Date.now();
   const images = options?.images ?? [];
 
-  let parsed: ParsedCatalog | null = null;
-  let stageUsed: 'llm_gemini' | 'deterministic_regex_fallback' = 'deterministic_regex_fallback';
+  let parsed: ParsedCatalog | null = options?.preParsed ?? null;
+  let stageUsed: 'llm_gemini' | 'deterministic_regex_fallback' =
+    options?.preParsedStage ?? 'deterministic_regex_fallback';
   let timeoutTriggered = false;
   let llmError: string | undefined;
 
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), timeoutMs);
-
-  try {
-    let rawJsonText = '';
-    if (options?.simulateFault === 'timeout') {
-      await new Promise((_, reject) => {
-        const t = setTimeout(() => reject(new DOMException('Aborted after 4000ms', 'AbortError')), Math.min(timeoutMs, 30));
-        controller.signal.addEventListener('abort', () => {
-          clearTimeout(t);
-          reject(new DOMException('Aborted', 'AbortError'));
-        });
-      });
-    } else if (options?.simulateFault === 'malformed_json') {
-      rawJsonText = '<<<BROKEN_NON_JSON_OUTPUT>>> {sku: ???';
-    } else if (options?.llmOverride) {
-      rawJsonText = await options.llmOverride(rawTranscript, controller.signal);
-    } else if (process.env.GEMINI_API_KEY && process.env.GEMINI_API_KEY !== 'MY_GEMINI_API_KEY') {
-      rawJsonText = await callGeminiWithTimeout(rawTranscript, controller.signal);
-    }
-
-    if (rawJsonText) {
-      const jsonObj = JSON.parse(rawJsonText);
-      const validated = ParsedCatalogSchema.safeParse(jsonObj);
-      if (validated.success) {
-        parsed = validated.data;
-        stageUsed = 'llm_gemini';
-      } else {
-        llmError = 'Zod schema validation failed on LLM output';
-      }
-    }
-  } catch (err) {
-    const errObj = err as Error;
-    if (errObj?.name === 'AbortError' || /abort|timeout/i.test(errObj?.message ?? '')) {
-      timeoutTriggered = true;
-      llmError = `LLM hard timeout (${timeoutMs}ms) — switched to deterministic regex fallback`;
-    } else if (errObj?.message !== 'NO_GEMINI_KEY') {
-      llmError = errObj?.message || 'Malformed LLM response';
-    }
-  } finally {
-    clearTimeout(timer);
-  }
-
   if (!parsed) {
-    parsed = deterministicRegexParse(rawTranscript);
-    stageUsed = 'deterministic_regex_fallback';
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
+
+    try {
+      let rawJsonText = '';
+      if (options?.simulateFault === 'timeout') {
+        await new Promise((_, reject) => {
+          const t = setTimeout(() => reject(new DOMException('Aborted after 4000ms', 'AbortError')), Math.min(timeoutMs, 30));
+          controller.signal.addEventListener('abort', () => {
+            clearTimeout(t);
+            reject(new DOMException('Aborted', 'AbortError'));
+          });
+        });
+      } else if (options?.simulateFault === 'malformed_json') {
+        rawJsonText = '<<<BROKEN_NON_JSON_OUTPUT>>> {sku: ???';
+      } else if (options?.llmOverride) {
+        rawJsonText = await options.llmOverride(rawTranscript, controller.signal);
+      } else if (process.env.GEMINI_API_KEY && process.env.GEMINI_API_KEY !== 'MY_GEMINI_API_KEY') {
+        rawJsonText = await callGeminiWithTimeout(rawTranscript, controller.signal);
+      }
+
+      if (rawJsonText) {
+        const jsonObj = JSON.parse(rawJsonText);
+        const validated = ParsedCatalogSchema.safeParse(jsonObj);
+        if (validated.success) {
+          parsed = validated.data;
+          if (!options?.llmOverride) {
+            const det = deterministicRegexParse(rawTranscript);
+            if (parsed.retailPriceKes && det.retailPriceKes === null && det.totalMeters === parsed.retailPriceKes) {
+              parsed.retailPriceKes = null;
+              parsed.totalMeters = det.totalMeters;
+              parsed.rollCount = det.rollCount;
+            }
+            if (parsed.totalMeters && !parsed.rollCount) {
+              parsed.rollCount = det.rollCount ?? Math.max(1, Math.round(parsed.totalMeters / (parsed.metersPerRoll ?? 30)));
+            }
+            if (parsed.totalMeters && parsed.rollCount && !parsed.metersPerRoll) {
+              const derived = Number((parsed.totalMeters / parsed.rollCount).toFixed(1));
+              if (derived >= 5 && derived <= 200) parsed.metersPerRoll = derived;
+            } else if (!parsed.metersPerRoll && det.metersPerRoll) {
+              parsed.metersPerRoll = det.metersPerRoll;
+            }
+          }
+          stageUsed = 'llm_gemini';
+        } else {
+          llmError = 'Zod schema validation failed on LLM output';
+        }
+      }
+    } catch (err) {
+      const errObj = err as Error;
+      if (errObj?.name === 'AbortError' || /abort|timeout/i.test(errObj?.message ?? '')) {
+        timeoutTriggered = true;
+        llmError = `LLM hard timeout (${timeoutMs}ms) — switched to deterministic regex fallback`;
+      } else if (errObj?.message !== 'NO_GEMINI_KEY') {
+        llmError = errObj?.message || 'Malformed LLM response';
+      }
+    } finally {
+      clearTimeout(timer);
+    }
+
+    if (!parsed) {
+      parsed = deterministicRegexParse(rawTranscript);
+      stageUsed = 'deterministic_regex_fallback';
+    }
   }
 
+  const missingName = !parsed.name || parsed.name.trim() === '' || parsed.name === 'Turkish Atelier Drape';
   const missingPrice = !parsed.retailPriceKes || parsed.retailPriceKes <= 0;
-  const autoPublishEligible = !missingPrice && parsed.rollCount !== null && parsed.confidenceScore >= 0.85;
+  const missingStock = parsed.rollCount === null && parsed.totalMeters === null;
+  const needsAttention = missingPrice || missingStock || missingName;
+  const autoPublishEligible = !needsAttention && parsed.confidenceScore >= 0.85;
 
   let savedFabric: Fabric | null = null;
   let savedInstallation: InstallationGalleryItem | null = null;
@@ -417,18 +488,77 @@ export async function ingestWhatsAppCatalogMessage(
     ([key]) => parsed!.name.toLowerCase().includes(key) || rawTranscript.toLowerCase().includes(key)
   );
 
-  // Split multi-image uploads: photo #1 -> Product swatch; photo #2+ -> Installation examples when mentioned or >=2 pics
-  const productPhoto = images.find((i) => i.roleHint === 'product')?.dataUrl ?? images[0]?.dataUrl;
-  const installPhotos =
-    images.filter((i) => i.roleHint === 'installation').length > 0
-      ? images.filter((i) => i.roleHint === 'installation').map((i) => i.dataUrl).filter((u): u is string => Boolean(u))
-      : parsed.hasInstallationExamples && images.length >= 2
-        ? images.slice(1).map((i) => i.dataUrl).filter((u): u is string => Boolean(u))
-        : [];
+  // Classify uploaded images into standardized slots (#1 Hero Drape, #2 Weave Macro, #3+ Installed Room, or keyword-matched)
+  const classifiedImages = images
+    .filter((img) => Boolean(img.dataUrl))
+    .map((img, idx) => {
+      const role = inferPhotoRoleFromCaption({
+        name: img.name,
+        roleHint: img.roleHint,
+        index: idx,
+        hasInstallationCue: parsed!.hasInstallationExamples,
+      });
+      const quality = assessPhotoQuality({ width: img.width, height: img.height, role });
+      return {
+        img,
+        role,
+        warnings: quality.warnings,
+      };
+    });
 
-  if (!missingPrice) {
+  const photoSummary = {
+    count: classifiedImages.length,
+    roles: classifiedImages.map((c) => ({ role: c.role, label: PHOTO_SLOT_SPECS[c.role].shortLabel })),
+    warnings: classifiedImages.flatMap((c) => c.warnings),
+  };
+
+  const productPhoto =
+    classifiedImages.find((c) => c.role === 'hero')?.img.dataUrl ?? classifiedImages[0]?.img.dataUrl;
+  const installPhotos = classifiedImages
+    .filter((c) => c.role === 'installation')
+    .map((c) => c.img.dataUrl!)
+    .filter(Boolean);
+
+  if (!needsAttention && !options?.dryRun) {
     const retailKes = parsed.retailPriceKes!;
     const wholesaleBase = parsed.wholesaleBaseKes ?? Math.round((retailKes * 0.58) / 10) * 10;
+    const nowIso = new Date().toISOString();
+    let mediaObj: Fabric['media'] = {
+      swatchHex: matchedHue ? matchedHue[1][0] : '#4F473E',
+      secondaryHex: matchedHue ? matchedHue[1][1] : '#2F2A24',
+      textureKind: parsed.category === 'sheer' ? 'sheer' : parsed.category === 'blinds' ? 'blinds' : 'velvet',
+      styleTag: `${parsed.origin} ${parsed.rollWidthCm}cm Arrival`,
+      torchTestNote: `${parsed.blackoutRating}% blackout verified via Eastleigh WhatsApp bot.`,
+      lightPassPercent: Math.max(0, 100 - parsed.blackoutRating),
+      uploadedPhotoUrl: productPhoto,
+      installationPhotoUrls: installPhotos,
+      photos: [],
+    };
+    for (const [idx, c] of classifiedImages.entries()) {
+      const asset: FabricPhotoAsset = {
+        id: `ph-wa-${Date.now()}-${idx}`,
+        role: c.role,
+        url: c.img.dataUrl!,
+        altText: buildFabricPhotoAltText(
+          {
+            name: parsed.name,
+            sku: parsed.sku,
+            rollWidthCm: parsed.rollWidthCm,
+            origin: parsed.origin,
+            blackoutRating: parsed.blackoutRating,
+            category: parsed.category,
+          },
+          c.role
+        ),
+        width: c.img.width,
+        height: c.img.height,
+        uploadedVia: 'whatsapp',
+        qualityWarnings: c.warnings.length > 0 ? c.warnings : undefined,
+        uploadedAt: nowIso,
+      };
+      mediaObj = upsertFabricPhotoAsset(mediaObj, asset);
+    }
+
     const newFabric: Fabric = {
       id: `fab-${parsed.sku.toLowerCase()}-${Date.now()}`,
       shopId: SHOP_ID,
@@ -444,23 +574,23 @@ export async function ingestWhatsAppCatalogMessage(
         tier2_5_14: Math.round((wholesaleBase * 0.92) / 10) * 10,
         tier3_15_plus: Math.round((wholesaleBase * 0.85) / 10) * 10,
       },
-      media: {
-        swatchHex: matchedHue ? matchedHue[1][0] : '#4F473E',
-        secondaryHex: matchedHue ? matchedHue[1][1] : '#2F2A24',
-        textureKind: parsed.category === 'sheer' ? 'sheer' : parsed.category === 'blinds' ? 'blinds' : 'velvet',
-        styleTag: `${parsed.origin} ${parsed.rollWidthCm}cm Arrival`,
-        torchTestNote: `${parsed.blackoutRating}% blackout verified via Eastleigh WhatsApp bot.`,
-        lightPassPercent: Math.max(0, 100 - parsed.blackoutRating),
-        uploadedPhotoUrl: productPhoto,
-        installationPhotoUrls: installPhotos,
-      },
+      media: mediaObj,
       estateTags: ['Eastleigh', 'Kilimani'],
-      isPublished: autoPublishEligible,
+      isPublished: options?.forcePublish ? true : autoPublishEligible,
       isNewArrival: true,
-      createdAt: new Date().toISOString(),
+      standardRollMeters: parsed.metersPerRoll ?? 30,
+      createdAt: nowIso,
     };
 
-    const res = repo.addOrUpdateFabric(newFabric, parsed.rollCount ?? 10, 30);
+    const finalRollLengthM =
+      parsed.metersPerRoll && parsed.metersPerRoll >= 5 && parsed.metersPerRoll <= 200
+        ? Number(parsed.metersPerRoll.toFixed(1))
+        : parsed.totalMeters && parsed.rollCount && parsed.rollCount > 0
+          ? Math.min(200, Math.max(5, Number((parsed.totalMeters / parsed.rollCount).toFixed(1))))
+          : 30;
+    newFabric.standardRollMeters = finalRollLengthM;
+
+    const res = repo.addOrUpdateFabric(newFabric, parsed.rollCount ?? 10, finalRollLengthM);
     savedFabric = res.fabric;
     rollsCreated = res.rollsCreated;
 
@@ -499,16 +629,44 @@ export async function ingestWhatsAppCatalogMessage(
     }
   }
 
-  const statusLabel = missingPrice
-    ? 'BLOCKED_MISSING_PRICE'
+  const statusLabel = needsAttention
+    ? missingName && missingPrice && missingStock
+      ? 'BLOCKED_MISSING_ALL_DETAILS'
+      : missingName
+        ? 'BLOCKED_MISSING_NAME'
+        : missingPrice && missingStock
+          ? 'BLOCKED_MISSING_PRICE_AND_STOCK'
+          : missingPrice
+            ? 'BLOCKED_MISSING_PRICE'
+            : 'BLOCKED_MISSING_STOCK'
     : autoPublishEligible
       ? 'AUTO_PUBLISHED'
       : 'DRAFT_NEEDS_CONFIRMATION';
 
-  const metersSummary = parsed.totalMeters ? `${parsed.totalMeters}m (~${parsed.rollCount ?? '?'} rolls)` : `${parsed.rollCount ?? '?'} rolls`;
+  const displayRollCount = parsed.rollCount ?? (parsed.totalMeters ? Math.max(1, Math.round(parsed.totalMeters / 30)) : null);
+  const displayMetersPerRoll =
+    parsed.metersPerRoll ??
+    (parsed.totalMeters && displayRollCount ? Number((parsed.totalMeters / displayRollCount).toFixed(1)) : 30);
+  const metersSummary =
+    parsed.totalMeters && displayRollCount
+      ? `${displayRollCount} roll${displayRollCount === 1 ? '' : 's'} × ${displayMetersPerRoll}m = ${parsed.totalMeters.toLocaleString()}m`
+      : parsed.rollCount
+        ? `${parsed.rollCount} roll${parsed.rollCount === 1 ? '' : 's'} × ${displayMetersPerRoll}m = ${(parsed.rollCount * displayMetersPerRoll).toLocaleString()}m`
+        : 'Stock unspecified';
   const installNote =
     parsed.hasInstallationExamples || installPhotos.length > 0
       ? ` + ${Math.max(1, installPhotos.length)} installation example photo routed to Lookbook`
+      : '';
+
+  const missingItems = [
+    missingName ? 'fabric name or color' : null,
+    missingPrice ? 'retail price per meter (e.g. "1850/m")' : null,
+    missingStock ? 'stock quantity (e.g. "10 rolls" or "300m")' : null,
+  ].filter(Boolean);
+
+  const missingPrompt =
+    missingItems.length > 0
+      ? `Could not verify ${missingItems.join(', ')} — please reply with these details to save & publish.`
       : '';
 
   return {
@@ -523,17 +681,16 @@ export async function ingestWhatsAppCatalogMessage(
     savedInstallation,
     rollsCreated,
     attachedImagesCount: images.length,
+    photoSummary,
     whatsappConfirmationCard: {
-      title: missingPrice
-        ? `Draft Blocked — Missing KES/m Price (${parsed.sku})`
+      title: needsAttention
+        ? `Draft Action Required — Missing Details (${parsed.sku})`
         : autoPublishEligible
           ? `Published Live: ${parsed.sku} — ${parsed.name}`
           : `Confirm New Arrival Draft (${parsed.sku})`,
-      body: missingPrice
-        ? `Detected ${parsed.name} (${metersSummary}${installNote}${
-            images.length ? `, ${images.length} photo(s) staged` : ''
-          }). Could not verify retail KES/meter price — reply with price (e.g. "retail 1850") to save & publish.`
-        : `${parsed.name} · ${parsed.rollWidthCm}cm ${parsed.origin} · Retail KES ${parsed.retailPriceKes?.toLocaleString()}/m · ${metersSummary} · ${parsed.blackoutRating}% Blackout${installNote} (Confidence ${(parsed.confidenceScore * 100).toFixed(0)}%).`,
+      body: needsAttention
+        ? `⚠️ *Catalog Arrival — Action Required*\n• *Detected SKU:* ${parsed.sku}\n• *Name:* ${parsed.name}\n• *Specs:* ${parsed.rollWidthCm}cm ${parsed.origin} · ${parsed.blackoutRating}% Blackout · ${metersSummary}${installNote}\n• *Missing Info:* ${missingPrompt}\n\n_Please reply with the missing details to publish live._`
+        : `✨ *New Arrival Published Live!*\n• *SKU:* ${parsed.sku}\n• *Name:* ${parsed.name}\n• *Category:* ${parsed.category.replace('_', ' ')} (${parsed.rollWidthCm}cm ${parsed.origin} · ${parsed.blackoutRating}% Blackout)\n• *Retail Price:* KES ${parsed.retailPriceKes?.toLocaleString()}/m\n• *Initial Stock:* ${metersSummary}${installNote}\n\n_Status: Live on storefront catalog & ready for quotations._`,
       buttons: ['Publish Now', 'Edit Price', 'Cancel'],
       statusLabel,
     },

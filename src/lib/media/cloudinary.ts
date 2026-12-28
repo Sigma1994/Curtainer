@@ -6,7 +6,7 @@ export interface CloudinaryConfigStatus {
   folderPrefix: string;
 }
 
-const ALLOWED_MIME_TYPES = new Set(['image/jpeg', 'image/png', 'image/webp', 'image/heic', 'image/heif']);
+const ALLOWED_MIME_TYPES = new Set(['image/jpeg', 'image/jpg', 'image/png', 'image/webp', 'image/heic', 'image/heif']);
 const MAX_UPLOAD_BYTES = 8 * 1024 * 1024; // 8 MB
 
 export function getCloudinaryStatus(): CloudinaryConfigStatus {
@@ -74,6 +74,8 @@ export async function uploadImageToCloudinary(input: {
       optimizedUrl: string;
       mimeType: string;
       sizeBytes: number;
+      width?: number;
+      height?: number;
     }
   | { ok: false; status: number; error: string }
 > {
@@ -105,7 +107,7 @@ export async function uploadImageToCloudinary(input: {
   const cloudName = process.env.CLOUDINARY_CLOUD_NAME!.trim();
   const apiKey = process.env.CLOUDINARY_API_KEY!.trim();
   const apiSecret = process.env.CLOUDINARY_API_SECRET!.trim();
-  const subFolder = (input.folder || 'general').replace(/[^a-zA-Z0-9_-]/g, '');
+  const subFolder = (input.folder || 'general').replace(/[^a-zA-Z0-9_/-]/g, '');
   const fullFolder = `${status.folderPrefix}/${subFolder}`;
   const timestamp = Math.floor(Date.now() / 1000);
   const safePublicId = input.publicIdHint
@@ -128,11 +130,14 @@ export async function uploadImageToCloudinary(input: {
     const res = await fetch(`https://api.cloudinary.com/v1_1/${encodeURIComponent(cloudName)}/image/upload`, {
       method: 'POST',
       body: form,
+      signal: AbortSignal.timeout(10_000),
     });
     const data = (await res.json()) as {
       secure_url?: string;
       public_id?: string;
       bytes?: number;
+      width?: number;
+      height?: number;
       error?: { message?: string };
     };
     if (!res.ok || !data.secure_url) {
@@ -150,6 +155,8 @@ export async function uploadImageToCloudinary(input: {
       optimizedUrl: buildOptimizedCloudinaryUrl(data.secure_url),
       mimeType,
       sizeBytes: data.bytes ?? rawBytes.length,
+      width: typeof data.width === 'number' ? data.width : undefined,
+      height: typeof data.height === 'number' ? data.height : undefined,
     };
   } catch (err) {
     return { ok: false, status: 502, error: `Cloudinary upload error: ${(err as Error).message}` };

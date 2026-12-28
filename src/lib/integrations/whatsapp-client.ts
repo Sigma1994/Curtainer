@@ -5,9 +5,16 @@
  */
 import { normalizeEastAfricaPhone } from '../phone.ts';
 
-const ALLOWED_MEDIA_MIME_TYPES = new Set(['image/jpeg', 'image/png', 'image/webp', 'image/heic', 'image/heif']);
+const ALLOWED_MEDIA_MIME_TYPES = new Set(['image/jpeg', 'image/jpg', 'image/png', 'image/webp', 'image/heic', 'image/heif']);
 const MAX_MEDIA_BYTES = 8 * 1024 * 1024; // 8 MB
-const ALLOWED_META_MEDIA_HOST_SUFFIXES = ['.fbsbx.com', '.fbcdn.net', '.facebook.com', '.whatsapp.net'];
+const ALLOWED_META_MEDIA_HOST_SUFFIXES = [
+  '.fbsbx.com',
+  '.fbcdn.net',
+  '.facebook.com',
+  '.whatsapp.net',
+  '.whatsapp.com',
+  '.cdninstagram.com',
+];
 
 function normalizeAllowlistPhone(raw: string): string {
   const trimmed = raw.trim();
@@ -75,13 +82,14 @@ export async function downloadWhatsAppMediaAsDataUrl(
 
     const meta = (await metaRes.json()) as { url?: string; mime_type?: string; file_size?: number };
     const mediaUrl = String(meta.url || '').trim();
-    const mimeType = String(meta.mime_type || '').split(';')[0].trim().toLowerCase();
+    const rawMetaMime = String(meta.mime_type || '').split(';')[0].trim().toLowerCase();
+    const normalizedMetaMime = rawMetaMime === 'image/jpg' ? 'image/jpeg' : rawMetaMime;
 
     if (!mediaUrl || !isAllowedMetaMediaUrl(mediaUrl)) {
       return { ok: false, error: 'Blocked unexpected WhatsApp media URL host.' };
     }
-    if (!ALLOWED_MEDIA_MIME_TYPES.has(mimeType)) {
-      return { ok: false, error: `Unsupported WhatsApp media type: ${mimeType || 'unknown'}.` };
+    if (normalizedMetaMime && normalizedMetaMime !== 'application/octet-stream' && !ALLOWED_MEDIA_MIME_TYPES.has(normalizedMetaMime)) {
+      return { ok: false, error: `Unsupported WhatsApp media type: ${normalizedMetaMime}.` };
     }
     if (typeof meta.file_size === 'number' && meta.file_size > MAX_MEDIA_BYTES) {
       return { ok: false, error: 'WhatsApp image exceeds 8 MB limit.' };
@@ -95,6 +103,15 @@ export async function downloadWhatsAppMediaAsDataUrl(
     if (!binRes.ok) {
       return { ok: false, error: `Meta media download failed (HTTP ${binRes.status}).` };
     }
+
+    const headerMime = String(binRes.headers.get('content-type') || '').split(';')[0].trim().toLowerCase();
+    const normalizedHeaderMime = headerMime === 'image/jpg' ? 'image/jpeg' : headerMime;
+    const mimeType =
+      normalizedMetaMime && ALLOWED_MEDIA_MIME_TYPES.has(normalizedMetaMime)
+        ? normalizedMetaMime
+        : ALLOWED_MEDIA_MIME_TYPES.has(normalizedHeaderMime)
+          ? normalizedHeaderMime
+          : 'image/jpeg';
 
     const bytes = Buffer.from(await binRes.arrayBuffer());
     if (bytes.length === 0 || bytes.length > MAX_MEDIA_BYTES) {
@@ -127,11 +144,105 @@ export function isAfricasTalkingConfigured(): boolean {
   return Boolean(process.env.AFRICASTALKING_API_KEY?.trim() && process.env.AFRICASTALKING_USERNAME?.trim());
 }
 
+export interface WhatsAppInteractiveButton {
+  id: string;
+  title: string; // Meta max 20 chars
+}
+
+export interface WhatsAppInteractiveListRow {
+  id: string;
+  title: string; // Meta max 24 chars
+  description?: string; // Meta max 72 chars
+}
+
+export interface WhatsAppInteractiveListSection {
+  title: string; // Meta max 24 chars
+  rows: WhatsAppInteractiveListRow[]; // total across all sections max 10
+}
+
+export type WhatsAppInteractivePayload =
+  | {
+      kind: 'buttons';
+      buttons: WhatsAppInteractiveButton[]; // Meta max 3
+      footer?: string;
+    }
+  | {
+      kind: 'list';
+      buttonLabel: string; // Meta max 20 chars
+      sectionTitle?: string; // Meta max 24 chars (single-section shorthand)
+      rows?: WhatsAppInteractiveListRow[]; // single-section shorthand (Meta max 10)
+      sections?: WhatsAppInteractiveListSection[]; // multi-section (total rows max 10)
+      footer?: string;
+    };
+
+export function buildMetaInteractiveObject(
+  bodyText: string,
+  interactive: WhatsAppInteractivePayload
+): Record<string, unknown> {
+  const safeBody = bodyText.trim().slice(0, 1024) || 'Choose an option:';
+  const safeFooter = interactive.footer ? { text: interactive.footer.slice(0, 60) } : undefined;
+
+  if (interactive.kind === 'buttons') {
+    const safeButtons = interactive.buttons.slice(0, 3).map((b) => ({
+      type: 'reply',
+      reply: {
+        id: b.id.slice(0, 256),
+        title: b.title.trim().slice(0, 20) || 'OK',
+      },
+    }));
+    return {
+      type: 'button',
+      body: { text: safeBody },
+      ...(safeFooter ? { footer: safeFooter } : {}),
+      action: { buttons: safeButtons },
+    };
+  }
+
+  const rawSections: WhatsAppInteractiveListSection[] =
+    Array.isArray(interactive.sections) && interactive.sections.length > 0
+      ? interactive.sections
+      : [
+          {
+            title: interactive.sectionTitle || 'Options',
+            rows: interactive.rows ?? [],
+          },
+        ];
+
+  let remainingRows = 10;
+  const safeSections = rawSections
+    .map((sec) => {
+      if (remainingRows <= 0) return null;
+      const rows = (sec.rows ?? []).slice(0, remainingRows).map((r) => ({
+        id: r.id.slice(0, 200),
+        title: r.title.trim().slice(0, 24) || 'Item',
+        ...(r.description ? { description: r.description.trim().slice(0, 72) } : {}),
+      }));
+      if (rows.length === 0) return null;
+      remainingRows -= rows.length;
+      return {
+        title: sec.title.trim().slice(0, 24) || 'Options',
+        rows,
+      };
+    })
+    .filter((s): s is NonNullable<typeof s> => Boolean(s));
+
+  return {
+    type: 'list',
+    body: { text: safeBody },
+    ...(safeFooter ? { footer: safeFooter } : {}),
+    action: {
+      button: interactive.buttonLabel.trim().slice(0, 20) || 'Select',
+      sections: safeSections,
+    },
+  };
+}
+
 export async function sendWhatsAppMessageLive(params: {
   toPhone: string;
   text: string;
   templateName?: string;
   templateLanguage?: string;
+  interactive?: WhatsAppInteractivePayload;
 }): Promise<OutboundSendResult> {
   if (!isMetaWhatsAppConfigured()) {
     return { ok: true, provider: 'sandbox_outbox' };
@@ -151,12 +262,23 @@ export async function sendWhatsAppMessageLive(params: {
           language: { code: params.templateLanguage || 'en' },
         },
       }
-    : {
-        messaging_product: 'whatsapp',
-        to: cleanTo,
-        type: 'text',
-        text: { preview_url: false, body: params.text.slice(0, 4096) },
-      };
+    : params.interactive &&
+        ((params.interactive.kind === 'buttons' && params.interactive.buttons.length > 0) ||
+          (params.interactive.kind === 'list' &&
+            ((params.interactive.rows?.length ?? 0) > 0 ||
+              (params.interactive.sections?.some((s) => s.rows.length > 0) ?? false))))
+      ? {
+          messaging_product: 'whatsapp',
+          to: cleanTo,
+          type: 'interactive',
+          interactive: buildMetaInteractiveObject(params.text, params.interactive),
+        }
+      : {
+          messaging_product: 'whatsapp',
+          to: cleanTo,
+          type: 'text',
+          text: { preview_url: false, body: params.text.slice(0, 4096) },
+        };
 
   try {
     const res = await fetch(`https://graph.facebook.com/v21.0/${phoneNumberId}/messages`, {
@@ -166,13 +288,22 @@ export async function sendWhatsAppMessageLive(params: {
         'Content-Type': 'application/json',
       },
       body: JSON.stringify(payload),
+      signal: AbortSignal.timeout(12_000),
     });
-    const data = (await res.json()) as { messages?: Array<{ id?: string }>; error?: { message?: string } };
+    const data = (await res.json()) as {
+      messages?: Array<{ id?: string }>;
+      error?: { message?: string; code?: number; error_subcode?: number };
+    };
     if (!res.ok) {
+      const codeParts = [
+        data.error?.code !== undefined ? `code ${data.error.code}` : '',
+        data.error?.error_subcode !== undefined ? `subcode ${data.error.error_subcode}` : '',
+      ].filter(Boolean);
+      const suffix = codeParts.length ? ` (${codeParts.join(', ')})` : '';
       return {
         ok: false,
         provider: 'meta_whatsapp',
-        error: data.error?.message || `HTTP ${res.status}`,
+        error: `${data.error?.message || `HTTP ${res.status}`}${suffix}`,
       };
     }
     return {

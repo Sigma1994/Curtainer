@@ -1,6 +1,7 @@
 import type { ShopPricingRules } from '../curtain-math.ts';
 
-export type UserRole = 'owner' | 'salesman' | 'fundi' | 'b2b_dealer';
+export type UserRole = 'owner' | 'rep' | 'salesman' | 'fundi' | 'b2b_dealer';
+export type SimplifiedRole = 'OWNER' | 'REP';
 export type FabricCategory = 'main_curtain' | 'sheer' | 'blackout_lining' | 'blinds';
 export type RollStatus = 'in_stock' | 'low' | 'depleted';
 export type SourceChannel = 'tiktok' | 'google' | 'instagram' | 'whatsapp' | 'direct';
@@ -14,6 +15,17 @@ export type LeadStatus =
   | 'needs_followup'
   | 'called'
   | 'booked';
+export type LifecycleStage =
+  | 'QUOTED'
+  | 'DEPOSIT_PAID'
+  | 'AT_FUNDI'
+  | 'QC_CHECK'
+  | 'READY_FOR_BALANCE'
+  | 'DISPATCHED'
+  | 'COMPLETED';
+export type FulfillmentType = 'CUSTOM_SEWN' | 'FABRIC_ONLY';
+export type FundiPaidFrom = 'MPESA' | 'CASH_DRAWER' | 'PENDING';
+export type OrderPaymentMethod = 'MPESA' | 'CASH_DRAWER' | 'RTGS';
 export type OrderStatus =
   | 'visit_booked'
   | 'measured'
@@ -74,6 +86,20 @@ export interface WholesaleTiers {
   tier3_15_plus: number;
 }
 
+export type PhotoRole = 'hero' | 'macro' | 'light_test' | 'installation';
+
+export interface FabricPhotoAsset {
+  id: string;
+  role: PhotoRole;
+  url: string;
+  altText: string;
+  width?: number;
+  height?: number;
+  uploadedVia?: 'whatsapp' | 'admin' | 'external';
+  qualityWarnings?: string[];
+  uploadedAt: string;
+}
+
 export interface FabricMedia {
   swatchHex: string;
   secondaryHex: string;
@@ -84,6 +110,7 @@ export interface FabricMedia {
   blurHash?: string;
   uploadedPhotoUrl?: string;
   installationPhotoUrls?: string[];
+  photos?: FabricPhotoAsset[];
 }
 
 export interface Fabric {
@@ -118,6 +145,43 @@ export interface FabricRoll {
   updatedAt: string;
 }
 
+export type StockMovementType =
+  | 'add_rolls'
+  | 'reserve'
+  | 'cut_deduct'
+  | 'manual_sale'
+  | 'cancel_release'
+  | 'stocktake_adjust';
+
+export interface StockMovement {
+  id: string;
+  fabricId: string;
+  fabricSku: string;
+  rollId?: string;
+  rollCode?: string;
+  dyeLot?: string;
+  type: StockMovementType;
+  availableDelta: number;
+  reservedDelta: number;
+  freeDelta: number;
+  referenceType?: 'order' | 'lead' | 'whatsapp_admin' | 'admin_portal' | 'wholesale_checkout' | 'mpesa';
+  referenceCode?: string;
+  actor: string;
+  note?: string;
+  createdAt: string;
+}
+
+export interface OrderRollAllocation {
+  rollId: string;
+  rollCode: string;
+  dyeLot: string;
+  fabricId: string;
+  fabricSku: string;
+  meters: number;
+  status: 'reserved' | 'deducted' | 'released';
+  updatedAt: string;
+}
+
 export interface Lead {
   id: string;
   shopId: string;
@@ -132,6 +196,10 @@ export interface Lead {
   intentScore: IntentScore;
   intentReason?: string;
   assignedTo?: string;
+  ownerId?: string;
+  closedById?: string;
+  nextActionAt?: string;
+  lostReason?: string;
   status: LeadStatus;
   measuredSummary?: string;
   createdAt: string;
@@ -173,12 +241,50 @@ export interface Order {
   depositPaidKes: number;
   paymentMethod: PaymentMethod;
   status: OrderStatus;
+  lifecycleStage?: LifecycleStage;
+  fulfillmentType?: FulfillmentType;
+  qcReworkFlag?: boolean;
+  qcReworkNote?: string;
+  ownerId?: string;
+  closedById?: string;
+  externalFundiCost?: number;
+  fundiPaidFrom?: FundiPaidFrom;
+  creditApprovedByOwner?: boolean;
+  creditApprovedBy?: string;
+  creditApprovedAt?: string;
+  specVersion?: number;
+  specAmendments?: OrderSpecAmendment[];
   measuredSummary?: string;
   measuredWindows?: Array<{ label: string; widthCm: number; heightCm: number; mainMeters?: number }>;
   deliveryNote?: string;
   milestonePhotos: MilestonePhoto[];
   waybillInfo?: WaybillInfo;
   sourceChannel?: SourceChannel;
+  stockAllocations?: OrderRollAllocation[];
+  stockSettledAt?: string;
+  createdAt: string;
+}
+
+export interface OrderSpecAmendment {
+  version: number;
+  changedBy: string;
+  changedAt: string;
+  summary: string;
+  previousTotalKes?: number;
+  newTotalKes?: number;
+  previousFabricSku?: string;
+  newFabricSku?: string;
+}
+
+export interface OrderPayment {
+  id: string;
+  orderId: string;
+  amountKes: number;
+  method: OrderPaymentMethod;
+  purpose: MpesaPurpose;
+  reference?: string;
+  payerPhone?: string;
+  recordedBy?: string;
   createdAt: string;
 }
 
@@ -283,7 +389,12 @@ export interface DailySummaryConfig {
   lowStockThresholdMeters: number;
   slaThresholdMinutes: number;
   includedSections: Record<DailySummarySectionKey, boolean>;
+  pausedUntilIso?: string | null;
+  pausedIndefinitely?: boolean;
   lastAutoSentDateEat?: string;
+  lastDeliveryAttemptAt?: string | null;
+  lastDeliveryStatus?: 'ok' | 'failed' | 'sandbox' | null;
+  lastDeliveryError?: string | null;
   updatedAt: string;
 }
 
@@ -295,6 +406,8 @@ export interface DailySummaryDispatchRecord {
   messagePreview: string;
   messageFull: string;
   sentAt: string;
+  deliveryStatus?: 'ok' | 'partial' | 'failed' | 'sandbox';
+  deliveries?: Array<{ phone: string; provider: string; ok: boolean; error?: string; externalMessageId?: string }>;
 }
 
 export interface ExecutiveCredential {

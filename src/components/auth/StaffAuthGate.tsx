@@ -7,13 +7,13 @@ interface StaffProfile {
   uid: string;
   email: string;
   fullName: string;
-  role: 'owner' | 'staff' | 'fundi' | 'pending';
+  role: 'owner' | 'rep' | 'staff' | 'fundi' | 'pending';
 }
 
 interface StaffAuthGateProps {
   title: string;
   subtitle: string;
-  allowedRoles: Array<'owner' | 'staff' | 'fundi'>;
+  allowedRoles: Array<'owner' | 'rep' | 'staff' | 'fundi'>;
   children: (ctx: { user: StaffProfile; signOut: () => Promise<void> }) => React.ReactNode;
 }
 
@@ -104,7 +104,13 @@ export function StaffAuthGate({ title, subtitle, allowedRoles, children }: Staff
     );
   }
 
-  if (!allowedRoles.includes(profile.role as 'owner' | 'staff' | 'fundi')) {
+  const roleAllowed =
+    allowedRoles.includes(profile.role as 'owner' | 'rep' | 'staff' | 'fundi') ||
+    (profile.role === 'rep' && allowedRoles.includes('staff')) ||
+    (profile.role === 'staff' && allowedRoles.includes('rep'));
+  if (!roleAllowed) {
+    const displayRole = profile.role === 'owner' ? 'OWNER' : profile.role === 'pending' ? 'pending' : 'REP';
+    const requiredText = Array.from(new Set(allowedRoles.map((r) => (r === 'owner' ? 'OWNER' : 'REP')))).join(' or ');
     return (
       <div className="max-w-md mx-auto px-4 py-16">
         <div className="rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-linen)] p-8 text-center">
@@ -113,8 +119,8 @@ export function StaffAuthGate({ title, subtitle, allowedRoles, children }: Staff
           </h2>
           <p className="mt-2 text-sm text-[var(--ink-secondary)]">
             Signed in as <span className="font-medium text-[var(--ink-primary)]">{profile.email}</span> (role:{' '}
-            <span className="font-mono-code">{profile.role}</span>). This area requires{' '}
-            {allowedRoles.join(' or ')} permission.
+            <span className="font-mono-code">{displayRole}</span>). This area requires{' '}
+            {requiredText} permission.
           </p>
           <button
             type="button"

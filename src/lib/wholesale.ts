@@ -1,8 +1,8 @@
 import crypto from 'crypto';
 import { hashPasswordScrypt, verifyPasswordScrypt } from './admin-auth.ts';
 import { db, SHOP_ID, type AtelierRepository } from './db/repository.ts';
-import type { DealerAccessMode, Order, OrderStatus, User, WaybillInfo } from './db/types.ts';
-import { reserveFabricMetersAtomic } from './inventory.ts';
+import type { DealerAccessMode, Order, OrderRollAllocation, OrderStatus, User, WaybillInfo } from './db/types.ts';
+import { reserveFabricMetersAtomic, rollbackRollReservationsAtomic } from './inventory.ts';
 import { normalizeEastAfricaPhone } from './phone.ts';
 
 export interface WholesaleCartLine {
@@ -542,18 +542,49 @@ export async function submitWholesaleRfq(input: SubmitWholesaleRfqInput, repo: A
       }
     }
 
-    // Atomically lock inventory for every SKU requested
+    // Atomically lock inventory for every SKU requested — roll back prior lines if a later line lacks stock
+    const reservedSoFar: Array<{ rollId: string; fabricId: string; fabricSku: string; meters: number }> = [];
+    const stockAllocations: OrderRollAllocation[] = [];
+    const orderCode = repo.nextOrderCode();
+    const nowIso = new Date().toISOString();
+
     for (const item of cart.items) {
       const lockRes = await reserveFabricMetersAtomic(
-        { fabricId: item.fabricId, metersNeeded: item.totalMeters },
+        {
+          fabricId: item.fabricId,
+          metersNeeded: item.totalMeters,
+          referenceType: 'wholesale_checkout',
+          referenceCode: orderCode,
+          actor: dealer.companyOrTown ?? dealer.fullName,
+          note: `B2B RFQ ${orderCode} (${item.rollsCount} rolls)`,
+        },
         repo
       );
       if (!lockRes.ok) {
+        await rollbackRollReservationsAtomic(reservedSoFar, 'B2B Checkout Rollback', repo);
         return {
           ok: false as const,
           code: lockRes.code,
           message: lockRes.message,
         };
+      }
+      for (const a of lockRes.allocations) {
+        reservedSoFar.push({
+          rollId: a.rollId,
+          fabricId: item.fabricId,
+          fabricSku: item.sku,
+          meters: a.metersReserved,
+        });
+        stockAllocations.push({
+          rollId: a.rollId,
+          rollCode: a.rollCode,
+          dyeLot: a.dyeLot,
+          fabricId: item.fabricId,
+          fabricSku: item.sku,
+          meters: a.metersReserved,
+          status: 'reserved',
+          updatedAt: nowIso,
+        });
       }
     }
 
@@ -561,7 +592,6 @@ export async function submitWholesaleRfq(input: SubmitWholesaleRfqInput, repo: A
       dealer.creditUsedKes += cart.subtotalKes;
     }
 
-    const orderCode = repo.nextOrderCode();
     const townSlug = (dealer.companyOrTown || 'trade').split(/[—,]/).pop()?.trim().toLowerCase().replace(/[^a-z0-9]/g, '').slice(0, 12) || 'b2b';
     const order: Order = {
       id: `ord-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
@@ -579,16 +609,17 @@ export async function submitWholesaleRfq(input: SubmitWholesaleRfqInput, repo: A
       paymentMethod: input.paymentMethod,
       status: 'cutting',
       sourceChannel: 'direct',
+      stockAllocations,
       milestonePhotos: [
         {
           stage: 'cutting',
           label: `B2B Bulk RFQ (${cart.totalRolls} Rolls · ${cart.tierLabel})`,
           url: 'svg://bale-packed',
-          timestamp: new Date().toISOString(),
+          timestamp: nowIso,
           note: `Carrier: ${input.carrierHub}. ${input.notes || 'Pending bale strapping & bus loading.'}`,
         },
       ],
-      createdAt: new Date().toISOString(),
+      createdAt: nowIso,
     };
 
     repo.getRawState().orders.unshift(order);

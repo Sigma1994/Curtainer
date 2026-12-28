@@ -1,13 +1,27 @@
 import React, { useRef, useState } from 'react';
-import { ImagePlus, Link2, CheckCircle2, AlertCircle } from 'lucide-react';
+import { ImagePlus, Link2, CheckCircle2, AlertCircle, AlertTriangle } from 'lucide-react';
 import { authFetch } from '../../lib/firebase.ts';
+import type { FabricMedia, PhotoRole } from '../../lib/db/types.ts';
+import { transformCloudinaryPreset } from '../../lib/media/photo-standards.ts';
 
 interface PhotoUploadControlProps {
   targetType: 'hero' | 'fabric' | 'lookbook' | 'fundi';
   targetId?: string;
   currentUrl?: string;
   label: string;
-  onUploaded: (optimizedUrl: string) => void;
+  role?: PhotoRole;
+  aspectRatioClass?: string;
+  guidance?: string;
+  onUploaded: (optimizedUrl: string, payload?: { media?: FabricMedia | null; qualityWarnings?: string[] }) => void;
+}
+
+function readImageDimensions(dataUrl: string): Promise<{ width?: number; height?: number }> {
+  return new Promise((resolve) => {
+    const img = new Image();
+    img.onload = () => resolve({ width: img.naturalWidth || undefined, height: img.naturalHeight || undefined });
+    img.onerror = () => resolve({});
+    img.src = dataUrl;
+  });
 }
 
 export function PhotoUploadControl({
@@ -15,6 +29,9 @@ export function PhotoUploadControl({
   targetId,
   currentUrl,
   label,
+  role,
+  aspectRatioClass = 'aspect-[4/3]',
+  guidance,
   onUploaded,
 }: PhotoUploadControlProps) {
   const fileRef = useRef<HTMLInputElement>(null);
@@ -22,11 +39,13 @@ export function PhotoUploadControl({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [successMsg, setSuccessMsg] = useState<string | null>(null);
+  const [warnings, setWarnings] = useState<string[]>([]);
 
   const handleFileChange = async (file: File | null) => {
     if (!file) return;
     setError(null);
     setSuccessMsg(null);
+    setWarnings([]);
     if (file.size > 8 * 1024 * 1024) {
       setError('Image must be smaller than 8 MB.');
       return;
@@ -39,17 +58,28 @@ export function PhotoUploadControl({
         reader.onerror = () => reject(new Error('Could not read file.'));
         reader.readAsDataURL(file);
       });
+      const dims = await readImageDimensions(dataUrl);
       const res = await authFetch('/api/media/upload', {
         method: 'POST',
-        body: JSON.stringify({ dataUrl, targetType, targetId, folder: targetType }),
+        body: JSON.stringify({
+          dataUrl,
+          targetType,
+          targetId,
+          folder: targetType,
+          role,
+          width: dims.width,
+          height: dims.height,
+        }),
       });
       const data = await res.json();
       if (!res.ok) {
         setError(data.error || 'Upload failed.');
         return;
       }
+      const nextWarnings = Array.isArray(data.qualityWarnings) ? data.qualityWarnings : [];
+      setWarnings(nextWarnings);
       setSuccessMsg('Uploaded & optimized via Cloudinary.');
-      onUploaded(data.asset.optimizedUrl);
+      onUploaded(data.asset.optimizedUrl, { media: data.media, qualityWarnings: nextWarnings });
     } catch (err) {
       setError((err as Error).message || 'Upload error.');
     } finally {
@@ -63,11 +93,18 @@ export function PhotoUploadControl({
     if (!trimmed) return;
     setError(null);
     setSuccessMsg(null);
+    setWarnings([]);
     setBusy(true);
     try {
       const res = await authFetch('/api/media/upload', {
         method: 'POST',
-        body: JSON.stringify({ externalUrl: trimmed, targetType, targetId, folder: targetType }),
+        body: JSON.stringify({
+          externalUrl: trimmed,
+          targetType,
+          targetId,
+          folder: targetType,
+          role,
+        }),
       });
       const data = await res.json();
       if (!res.ok) {
@@ -75,14 +112,19 @@ export function PhotoUploadControl({
         return;
       }
       setUrlInput('');
+      const nextWarnings = Array.isArray(data.qualityWarnings) ? data.qualityWarnings : [];
+      setWarnings(nextWarnings);
       setSuccessMsg('Photo URL saved.');
-      onUploaded(data.asset.optimizedUrl);
+      onUploaded(data.asset.optimizedUrl, { media: data.media, qualityWarnings: nextWarnings });
     } catch (err) {
       setError((err as Error).message || 'Error saving URL.');
     } finally {
       setBusy(false);
     }
   };
+
+  const previewPreset = role === 'installation' || targetType === 'lookbook' || targetType === 'hero' ? 'lookbook4x3' : 'card4x5';
+  const previewSrc = currentUrl ? transformCloudinaryPreset(currentUrl, previewPreset) : '';
 
   return (
     <div className="rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-alabaster)] p-3.5 space-y-2.5">
@@ -96,9 +138,11 @@ export function PhotoUploadControl({
         )}
       </div>
 
-      {currentUrl && (
-        <div className="h-24 w-36 rounded-md overflow-hidden border border-[var(--border-hairline)] bg-[var(--bg-linen)]">
-          <img src={currentUrl} alt={label} referrerPolicy="no-referrer" className="w-full h-full object-cover" />
+      {guidance && <p className="text-[11px] text-[var(--ink-muted)] leading-snug">{guidance}</p>}
+
+      {previewSrc && (
+        <div className={`${aspectRatioClass} w-28 rounded-md overflow-hidden border border-[var(--border-hairline)] bg-[var(--bg-linen)]`}>
+          <img src={previewSrc} alt={label} referrerPolicy="no-referrer" className="w-full h-full object-cover" />
         </div>
       )}
 
@@ -114,7 +158,7 @@ export function PhotoUploadControl({
           type="button"
           disabled={busy}
           onClick={() => fileRef.current?.click()}
-          className="px-3 py-1.5 rounded-lg text-xs font-semibold bg-[var(--ink-primary)] text-white hover:bg-[#2F2A26] inline-flex items-center gap-1.5 disabled:opacity-50 cursor-pointer"
+          className="min-h-[44px] sm:min-h-[36px] px-3.5 py-2 rounded-lg text-xs font-semibold bg-[var(--ink-primary)] text-white hover:bg-[#2F2A26] inline-flex items-center gap-1.5 disabled:opacity-50 cursor-pointer"
         >
           <ImagePlus className="w-3.5 h-3.5" />
           {busy ? 'Uploading…' : 'Upload Photo'}
@@ -126,13 +170,13 @@ export function PhotoUploadControl({
             value={urlInput}
             onChange={(e) => setUrlInput(e.target.value)}
             placeholder="Or paste https:// image URL"
-            className="flex-1 px-2.5 py-1.5 text-xs rounded-lg bg-[var(--bg-linen)] border border-[var(--border-hairline)] focus:border-[var(--accent-brass)] focus:outline-none"
+            className="min-h-[44px] sm:min-h-[36px] flex-1 px-2.5 py-1.5 text-xs rounded-lg bg-[var(--bg-linen)] border border-[var(--border-hairline)] focus:border-[var(--accent-brass)] focus:outline-none"
           />
           <button
             type="button"
             disabled={busy || !urlInput.trim()}
             onClick={handleSaveUrl}
-            className="px-2.5 py-1.5 rounded-lg text-xs font-medium border border-[var(--border-strong)] hover:bg-[var(--bg-linen)] inline-flex items-center gap-1 disabled:opacity-40 cursor-pointer"
+            className="min-h-[44px] sm:min-h-[36px] px-3 py-1.5 rounded-lg text-xs font-medium border border-[var(--border-strong)] hover:bg-[var(--bg-linen)] inline-flex items-center gap-1 disabled:opacity-40 cursor-pointer"
           >
             <Link2 className="w-3.5 h-3.5" />
             Save
@@ -141,12 +185,22 @@ export function PhotoUploadControl({
       </div>
 
       {error && (
-        <p className="text-[11px] text-[var(--status-crimson)] flex items-start gap-1">
+        <p role="alert" className="text-[11px] text-[var(--status-crimson)] flex items-start gap-1">
           <AlertCircle className="w-3.5 h-3.5 shrink-0 mt-0.5" />
           {error}
         </p>
       )}
-      {successMsg && <p className="text-[11px] text-[var(--cta-emerald)]">{successMsg}</p>}
+      {warnings.map((w, i) => (
+        <p key={i} role="status" className="text-[11px] text-[var(--status-amber)] flex items-start gap-1">
+          <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-0.5" />
+          {w}
+        </p>
+      ))}
+      {successMsg && (
+        <p role="status" aria-live="polite" className="text-[11px] text-[var(--cta-emerald)]">
+          {successMsg}
+        </p>
+      )}
     </div>
   );
 }

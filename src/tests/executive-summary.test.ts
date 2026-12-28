@@ -218,4 +218,42 @@ describe('Executive Daily Summary & Hidden Password-Protected Vault', () => {
     expect(rec.messageFull).toContain('Daily Executive Summary');
     expect(db.listDailySummaryHistory().length).toBe(1);
   });
+
+  it('7. Team scorecard flags owner-owned overdue quotes (#QT-4092) and separates Won, Visits, and Lost', async () => {
+    // Replicate live scenario: #QT-4091 already converted, #QT-4092 still new & 4d overdue under Abdi Noor (owner)
+    const qt4091 = db.getLeadByCode('QT-4091')!;
+    qt4091.status = 'converted';
+    const qt4092 = db.getLeadByCode('QT-4092')!;
+    qt4092.status = 'new';
+    qt4092.ownerId = 'u-owner-1';
+    qt4092.assignedTo = 'u-owner-1';
+    qt4092.createdAt = new Date(Date.now() - 4 * 24 * 60 * 60 * 1000).toISOString();
+
+    const summary = buildExecutiveDailySummary(db);
+    expect(summary.staffSla.activeBreachedCount).toBe(1);
+    const ownerRow = summary.staffSla.salesmen.find((s) => s.userId === 'u-owner-1');
+    expect(ownerRow).toBeDefined();
+    expect(ownerRow?.overdueCount).toBe(1);
+    expect(ownerRow?.overdueLeadCodes).toContain('#QT-4092');
+
+    // OWNER PULSE Team section must include Owner and overdue quote code
+    expect(summary.whatsappFormattedText).toContain('Abdi Noor (Owner)');
+    expect(summary.whatsappFormattedText).toContain('#QT-4092');
+
+    // Executive inquiry for "Who is underperforming today?" must NOT claim everyone is within SLA
+    const res = await runExecutiveInquiry('Who is underperforming today?', {
+      repo: db,
+      llmOverride: async () => {
+        throw new Error('offline');
+      },
+    });
+    expect(res.answer).toContain('Abdi Noor (Owner)');
+    expect(res.answer).toContain('#QT-4092');
+    expect(res.answer).toContain('Halima Yusuf');
+    expect(res.answer).not.toContain('within the 15-minute response SLA');
+    expect(res.answer).toContain('Won: 0');
+    expect(res.answer).toContain('Visits booked: 2');
+    expect(res.answer).toContain('Lost: 1');
+    expect(res.answer).not.toContain('converted/visit');
+  });
 });

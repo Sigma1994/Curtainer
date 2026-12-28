@@ -39,11 +39,16 @@ export function hashPasswordScrypt(password: string): { salt: string; hash: stri
   return { salt, hash: derived };
 }
 
-export function verifyPasswordScrypt(password: string, salt: string, storedHash: string): boolean {
-  const derived = crypto.scryptSync(password, salt, 64);
-  const expected = Buffer.from(storedHash, 'hex');
-  if (derived.length !== expected.length) return false;
-  return crypto.timingSafeEqual(derived, expected);
+export function verifyPasswordScrypt(password: string, salt: string | undefined, storedHash: string | undefined): boolean {
+  if (!salt || !storedHash || typeof password !== 'string') return false;
+  try {
+    const derived = crypto.scryptSync(password, salt, 64);
+    const expected = Buffer.from(storedHash, 'hex');
+    if (derived.length !== expected.length) return false;
+    return crypto.timingSafeEqual(derived, expected);
+  } catch {
+    return false;
+  }
 }
 
 export function claimInitialExecutivePassword(

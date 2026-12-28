@@ -15,7 +15,7 @@ export const staffUsers = pgTable('staff_users', {
   uid: text('uid').notNull().unique(), // Firebase Auth UID
   email: text('email').notNull(),
   fullName: text('full_name').notNull().default(''),
-  role: text('role').notNull().default('pending'), // 'owner' | 'staff' | 'fundi' | 'pending'
+  role: text('role').notNull().default('pending'), // 'owner' | 'rep' | 'staff' | 'fundi' | 'pending'
   isActive: boolean('is_active').notNull().default(false),
   createdAt: timestamp('created_at').defaultNow().notNull(),
   updatedAt: timestamp('updated_at').defaultNow().notNull(),
@@ -109,6 +109,10 @@ export const leads = pgTable('leads', {
   estMinKes: integer('est_min_kes').notNull(),
   estMaxKes: integer('est_max_kes').notNull(),
   windowCount: integer('window_count').notNull(),
+  ownerId: text('owner_id'),
+  closedById: text('closed_by_id'),
+  nextActionAt: timestamp('next_action_at'),
+  lostReason: text('lost_reason'),
   payload: jsonb('payload').notNull(),
   createdAt: timestamp('created_at').defaultNow().notNull(),
 });
@@ -126,9 +130,36 @@ export const orders = pgTable('orders', {
   totalAgreedKes: integer('total_agreed_kes').notNull(),
   paidTotalKes: integer('paid_total_kes').notNull(),
   dealerUserId: text('dealer_user_id'),
+  lifecycleStage: text('lifecycle_stage'),
+  fulfillmentType: text('fulfillment_type').default('CUSTOM_SEWN'),
+  qcReworkFlag: boolean('qc_rework_flag').notNull().default(false),
+  qcReworkNote: text('qc_rework_note'),
+  ownerId: text('owner_id'),
+  closedById: text('closed_by_id'),
+  externalFundiCost: integer('external_fundi_cost').notNull().default(0),
+  fundiPaidFrom: text('fundi_paid_from').notNull().default('PENDING'),
+  creditApprovedByOwner: boolean('credit_approved_by_owner').notNull().default(false),
+  creditApprovedBy: text('credit_approved_by'),
+  creditApprovedAt: timestamp('credit_approved_at'),
+  specVersion: integer('spec_version').notNull().default(1),
+  specAmendments: jsonb('spec_amendments').default([]),
   payload: jsonb('payload').notNull(),
   createdAt: timestamp('created_at').defaultNow().notNull(),
   updatedAt: timestamp('updated_at').defaultNow().notNull(),
+});
+
+export const orderPayments = pgTable('order_payments', {
+  id: text('id').primaryKey(),
+  orderId: text('order_id')
+    .references(() => orders.id, { onDelete: 'cascade' })
+    .notNull(),
+  amountKes: integer('amount_kes').notNull(),
+  method: text('method').notNull(), // 'MPESA' | 'CASH_DRAWER' | 'RTGS'
+  purpose: text('purpose').notNull(), // 'visit_fee' | 'deposit' | 'balance' | 'b2b_invoice'
+  reference: text('reference'),
+  payerPhone: text('payer_phone'),
+  recordedBy: text('recorded_by'),
+  createdAt: timestamp('created_at').defaultNow().notNull(),
 });
 
 export const orderItems = pgTable('order_items', {

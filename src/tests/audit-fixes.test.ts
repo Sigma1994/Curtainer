@@ -134,6 +134,7 @@ describe('Surgical Audit Fixes, Security Hardening & Accounting Suite', () => {
     const botReply = await handleWhatsAppAdminMessage({
       senderPhone: '+254722884100',
       text: 'Which marketing channel brings the most money?',
+      simulateFault: 'timeout',
     });
     expect(botReply.replyText).toContain('Actual M-Pesa: Google Search (KES 75,000');
     expect(botReply.replyText).toContain('Order Book (incl. RTGS & 14d credit): Walk-In / Direct');

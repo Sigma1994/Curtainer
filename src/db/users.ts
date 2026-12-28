@@ -2,7 +2,7 @@ import { count, eq } from 'drizzle-orm';
 import { dbSql, isSqlConfigured } from './index.ts';
 import { staffUsers } from './schema.ts';
 
-export type StaffRole = 'owner' | 'staff' | 'fundi' | 'pending';
+export type StaffRole = 'owner' | 'rep' | 'staff' | 'fundi' | 'pending';
 
 export interface StaffProfile {
   id: number;
@@ -54,10 +54,18 @@ export async function getOrCreateStaffUser(input: {
   uid: string;
   email: string;
   fullName?: string;
+  bootstrapSecret?: string;
 }): Promise<StaffProfile> {
   const emailLower = (input.email || '').trim().toLowerCase();
   const ownerList = configuredOwnerEmails();
   const isConfiguredOwner = Boolean(emailLower && ownerList.includes(emailLower));
+  const isProd = process.env['NODE_ENV'] === 'production';
+  const envBootstrapSecret = (process.env['ADMIN_BOOTSTRAP_SECRET'] ?? '').trim();
+  const hasValidBootstrapSecret = Boolean(
+    envBootstrapSecret &&
+      input.bootstrapSecret &&
+      input.bootstrapSecret === envBootstrapSecret
+  );
 
   if (!isSqlConfigured()) {
     const approved = emailLower ? localApprovedEmails.get(emailLower) : undefined;
@@ -66,7 +74,8 @@ export async function getOrCreateStaffUser(input: {
       !isConfiguredOwner &&
       !approved &&
       ownerList.length === 0 &&
-      localApprovedEmails.size === 0
+      localApprovedEmails.size === 0 &&
+      (!isProd || hasValidBootstrapSecret)
     ) {
       if (bootstrapOwnerUid === null) {
         bootstrapOwnerUid = input.uid;
@@ -152,10 +161,12 @@ export async function getOrCreateStaffUser(input: {
       }
     }
 
-    // 3. First ever user bootstraps as owner; EVERYONE ELSE defaults to 'pending' (blocked!)
+    // 3. First ever user bootstraps as owner in non-production (or in production only with ADMIN_BOOTSTRAP_SECRET);
+    //    when NODE_ENV === 'production' and OWNER_EMAILS is empty without a matching secret, default to 'pending'.
     const totalRes = await dbSql.select({ value: count() }).from(staffUsers);
     const totalUsers = Number(totalRes[0]?.value ?? 0);
-    const initialRole: StaffRole = totalUsers === 0 || isConfiguredOwner ? 'owner' : 'pending';
+    const allowFirstUserBootstrap = totalUsers === 0 && (!isProd || hasValidBootstrapSecret);
+    const initialRole: StaffRole = isConfiguredOwner || allowFirstUserBootstrap ? 'owner' : 'pending';
 
     const inserted = await dbSql
       .insert(staffUsers)
@@ -185,14 +196,15 @@ export async function getOrCreateStaffUser(input: {
 
 export async function addOrApproveStaffEmail(input: {
   email: string;
-  role?: 'owner' | 'staff' | 'fundi';
+  role?: 'owner' | 'rep' | 'staff' | 'fundi';
   fullName?: string;
 }): Promise<StaffProfile> {
   const emailLower = (input.email || '').trim().toLowerCase();
   if (!emailLower || !emailLower.includes('@')) {
     throw new Error('Enter a valid email address.');
   }
-  const role: StaffRole = input.role ?? 'staff';
+  const rawRole = input.role ?? 'rep';
+  const role: StaffRole = rawRole === 'owner' ? 'owner' : rawRole === 'staff' ? 'staff' : rawRole === 'fundi' ? 'fundi' : 'rep';
   const fullName = (input.fullName || '').trim() || emailLower.split('@')[0];
 
   if (!isSqlConfigured()) {

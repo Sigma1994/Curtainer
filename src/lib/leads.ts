@@ -2,6 +2,12 @@ import crypto from 'node:crypto';
 import { scoreLeadIntent } from './ai/intent-scorer.ts';
 import { db, SHOP_ID, type AtelierRepository } from './db/repository.ts';
 import type { Lead, MpesaTransaction, Order, SourceChannel } from './db/types.ts';
+import {
+  computeMerchantMetrics,
+  getFabricLowStockState,
+  LOW_STOCK_THRESHOLD_METERS,
+} from './metrics.ts';
+import { reserveFabricMetersAtomic } from './inventory.ts';
 import { normalizeEastAfricaPhone } from './phone.ts';
 
 export interface CreateLeadInput {
@@ -212,32 +218,49 @@ export function computeMarketingAttribution(repo: AtelierRepository = db): Chann
 
 export function buildDailyOwnerPulseDigest(repo: AtelierRepository = db) {
   const state = repo.getRawState();
-  const activeLeads = state.leads.filter((l) => l.status !== 'lost');
-  const pipelineValueKes = activeLeads.reduce((sum, l) => sum + Math.round((l.estMinKes + l.estMaxKes) / 2), 0);
-  const claimedCount = activeLeads.filter((l) => Boolean(l.claimedAt) || l.status !== 'new').length;
+  const metrics = computeMerchantMetrics({
+    txs: state.mpesaTransactions,
+    leads: state.leads,
+    orders: state.orders,
+    fabrics: state.fabrics,
+    rolls: state.fabricRolls,
+  });
+  const nonLostLeads = state.leads.filter((l) => l.status !== 'lost');
+  const claimedCount = nonLostLeads.filter((l) => Boolean(l.claimedAt) || l.status !== 'new').length;
   const breachedCount = state.leads.filter(
     (l) => l.slaEscalatedAt || (l.status === 'new' && Date.now() - new Date(l.createdAt).getTime() > 15 * 60_000)
   ).length;
-  const mpesaCollectedKes = state.mpesaTransactions
-    .filter((t) => t.status === 'completed')
-    .reduce((sum, t) => sum + t.amountKes, 0);
-  const lowRolls = state.fabricRolls.filter((r) => r.availableMeters - r.reservedMeters < 6.0);
+  const lowSkuStates = state.fabrics
+    .map((f) => ({ fab: f, st: getFabricLowStockState(f, state.fabricRolls, LOW_STOCK_THRESHOLD_METERS) }))
+    .filter((x) => x.st.physicallyLow);
+  const lowSkuIds = new Set(lowSkuStates.map((x) => x.fab.id));
+  const flaggedFabrics = state.fabrics.filter((f) => f.lowStockManual && !lowSkuIds.has(f.id));
+  const remnantRolls = state.fabrics.flatMap(
+    (f) => getFabricLowStockState(f, state.fabricRolls, LOW_STOCK_THRESHOLD_METERS).remnantRolls
+  );
 
   return {
     timestampEat: '20:00 EAT',
-    totalQuotes: activeLeads.length,
-    pipelineValueKes,
+    totalQuotes: metrics.openQuotesCount,
+    pipelineValueKes: metrics.openQuotesValueKes,
+    paidTodayEatKes: metrics.paidTodayEatKes,
+    paidThisMonthEatKes: metrics.paidThisMonthEatKes,
+    outstandingBalancesKes: metrics.outstandingBalancesKes,
+    ordersWithBalanceCount: metrics.ordersWithBalanceCount,
     claimedCount,
     breachedCount,
-    mpesaCollectedKes,
-    lowRollsCount: lowRolls.length,
-    lowRollCodes: lowRolls.map((r) => `${r.rollCode} (${(r.availableMeters - r.reservedMeters).toFixed(1)}m)`),
+    mpesaCollectedKes: metrics.totalCollectedKes,
+    lowRollsCount: metrics.lowStockCount,
+    lowRollCodes: lowSkuStates.map((x) => `${x.fab.sku} (${x.st.totalUnreservedMeters.toFixed(1)}m)`),
+    remnantRollCodes: remnantRolls.map((r) => `${r.rollCode} (${(r.availableMeters - r.reservedMeters).toFixed(1)}m)`),
+    flaggedLowSkus: flaggedFabrics.map((f) => f.sku),
     whatsappDigestText: [
       `AL-NOOR ATELIER — 8:00 PM EAT OWNER PULSE`,
-      `• Active Quotes: ${activeLeads.length} (Est. KES ${pipelineValueKes.toLocaleString()})`,
+      `• Cash Collected Today: KES ${metrics.paidTodayEatKes.toLocaleString()} (This Month: KES ${metrics.paidThisMonthEatKes.toLocaleString()})`,
+      `• Owed on Active Orders: KES ${metrics.outstandingBalancesKes.toLocaleString()} (${metrics.ordersWithBalanceCount} orders)`,
+      `• Open Quotes: ${metrics.openQuotesCount} (Est. KES ${metrics.openQuotesValueKes.toLocaleString()} · ${metrics.unansweredCount} needing reply)`,
       `• Staff SLA: ${claimedCount} Claimed | ${breachedCount} Breached (>15m)`,
-      `• M-Pesa Collected: KES ${mpesaCollectedKes.toLocaleString()}`,
-      `• Low Stock Rolls (<6m): ${lowRolls.length} [${lowRolls.map((r) => r.rollCode).join(', ') || 'None'}]`,
+      `• Low Stock: ${lowSkuStates.length} item(s) under ${LOW_STOCK_THRESHOLD_METERS}m [${lowSkuStates.map((x) => x.fab.sku).join(', ') || 'All in stock'}]${flaggedFabrics.length > 0 ? ` · ${flaggedFabrics.length} flagged [${flaggedFabrics.map((f) => f.sku).join(', ')}]` : ''}`,
     ].join('\n'),
   };
 }
@@ -303,6 +326,20 @@ export function convertLeadToOrder(
         createdAt: nowIso,
       };
       rawState.mpesaTransactions.unshift(tx);
+      repo.addOrderPayment({
+        id: `op-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        orderId: existingOrder.id,
+        amountKes: depositPaidKes,
+        method: method === 'cash' ? 'CASH_DRAWER' : method === 'rtgs' ? 'RTGS' : 'MPESA',
+        purpose: 'deposit',
+        reference: tx.mpesaReceipt,
+        payerPhone: existingOrder.customerPhone,
+        recordedBy: lead.ownerId || lead.assignedTo || 'Team',
+        createdAt: nowIso,
+      });
+      if (existingOrder.depositPaidKes > 0 && existingOrder.lifecycleStage === 'QUOTED') {
+        existingOrder.lifecycleStage = 'DEPOSIT_PAID';
+      }
       existingOrder.milestonePhotos.push({
         stage: existingOrder.status,
         label: `Payment Recorded (${method.toUpperCase()})`,
@@ -342,6 +379,9 @@ export function convertLeadToOrder(
     depositPaidKes: Math.min(totalAgreedKes, depositPaidKes),
     paymentMethod: method,
     status: lead.measuredSummary ? 'measured' : 'visit_booked',
+    lifecycleStage: depositPaidKes > 0 ? 'DEPOSIT_PAID' : 'QUOTED',
+    fulfillmentType: 'CUSTOM_SEWN',
+    ownerId: lead.ownerId || lead.assignedTo,
     measuredSummary: lead.measuredSummary,
     sourceChannel: lead.sourceChannel,
     milestonePhotos: [
@@ -377,6 +417,17 @@ export function convertLeadToOrder(
       createdAt: nowIso,
     };
     rawState.mpesaTransactions.unshift(transaction);
+    repo.addOrderPayment({
+      id: `op-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      orderId: order.id,
+      amountKes: depositPaidKes,
+      method: method === 'cash' ? 'CASH_DRAWER' : method === 'rtgs' ? 'RTGS' : 'MPESA',
+      purpose: 'deposit',
+      reference: transaction.mpesaReceipt,
+      payerPhone: order.customerPhone,
+      recordedBy: lead.ownerId || lead.assignedTo || 'Team',
+      createdAt: nowIso,
+    });
   }
 
   return {
@@ -385,4 +436,71 @@ export function convertLeadToOrder(
     transaction,
     trackingUrl: `/track/${order.trackingToken}`,
   };
+}
+
+export async function reserveStockForConvertedOrder(
+  order: Order,
+  lead: Lead,
+  actor: string,
+  repo: AtelierRepository = db
+): Promise<{
+  reserved: Array<{ fabricSku: string; meters: number; dyeLot: string }>;
+  shortages: Array<{ fabricSku: string; metersNeeded: number; message: string }>;
+}> {
+  const reserved: Array<{ fabricSku: string; meters: number; dyeLot: string }> = [];
+  const shortages: Array<{ fabricSku: string; metersNeeded: number; message: string }> = [];
+
+  // Skip if this order already has active/settled stock allocations
+  if (order.stockAllocations && order.stockAllocations.some((a) => a.status !== 'released')) {
+    return { reserved, shortages };
+  }
+
+  const snapWindows = (lead.estimatorSnapshot as { windows?: Array<{ fabricId?: string; fabricSku?: string; mainMeters?: number }> } | undefined)?.windows;
+  if (!Array.isArray(snapWindows) || snapWindows.length === 0) {
+    return { reserved, shortages };
+  }
+
+  // Group total meters needed per fabric SKU so dye-lot allocation stays uniform
+  const byFabric = new Map<string, { fabricId: string; fabricSku: string; meters: number }>();
+  for (const w of snapWindows) {
+    const meters = Number(w.mainMeters ?? 0);
+    if (!Number.isFinite(meters) || meters <= 0) continue;
+    const fab =
+      (w.fabricId ? repo.getFabricById(w.fabricId) : undefined) ??
+      (w.fabricSku ? repo.getFabricBySku(w.fabricSku) : undefined);
+    if (!fab) continue;
+    const existing = byFabric.get(fab.id) ?? { fabricId: fab.id, fabricSku: fab.sku, meters: 0 };
+    existing.meters = Number((existing.meters + meters).toFixed(2));
+    byFabric.set(fab.id, existing);
+  }
+
+  for (const req of byFabric.values()) {
+    const lockRes = await reserveFabricMetersAtomic(
+      {
+        fabricId: req.fabricId,
+        metersNeeded: req.meters,
+        orderId: order.id,
+        referenceType: 'order',
+        referenceCode: order.orderCode,
+        actor,
+        note: `Auto-reserved on quote conversion (${lead.leadCode})`,
+      },
+      repo
+    );
+    if (lockRes.ok) {
+      reserved.push({
+        fabricSku: req.fabricSku,
+        meters: req.meters,
+        dyeLot: lockRes.allocations[0]?.dyeLot ?? 'LOT',
+      });
+    } else {
+      shortages.push({
+        fabricSku: req.fabricSku,
+        metersNeeded: req.meters,
+        message: lockRes.message,
+      });
+    }
+  }
+
+  return { reserved, shortages };
 }

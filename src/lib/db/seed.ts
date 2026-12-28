@@ -6,6 +6,7 @@ import type {
   MpesaTransaction,
   Order,
   OrderItem,
+  OrderPayment,
   Shop,
   ShopFeatureFlags,
   User,
@@ -723,6 +724,8 @@ export function createSeedData(now = new Date()) {
       intentScore: 'standard',
       intentReason: 'Walk-in showroom estimator',
       assignedTo: 'u-sales-1',
+      ownerId: 'u-sales-1',
+      lostReason: 'Price too high',
       status: 'lost',
       createdAt: iso(60 * 48),
     },
@@ -740,6 +743,8 @@ export function createSeedData(now = new Date()) {
       intentScore: 'standard',
       intentReason: 'Unclaimed TikTok lead — 15m SLA watch',
       assignedTo: 'u-sales-1',
+      ownerId: 'u-sales-1',
+      nextActionAt: iso(7),
       status: 'new',
       createdAt: iso(22), // 22 minutes ago -> live SLA breach candidate!
     },
@@ -757,6 +762,8 @@ export function createSeedData(now = new Date()) {
       intentScore: 'high_ticket',
       intentReason: 'Runda 7-window linen inquiry (urgent)',
       assignedTo: 'u-owner-1',
+      ownerId: 'u-owner-1',
+      nextActionAt: new Date(now.getTime() + 45 * 60_000).toISOString(),
       status: 'new',
       createdAt: iso(4),
     },
@@ -778,6 +785,14 @@ export function createSeedData(now = new Date()) {
       depositPaidKes: 25000,
       paymentMethod: 'mpesa',
       status: 'tailoring',
+      lifecycleStage: 'AT_FUNDI',
+      fulfillmentType: 'CUSTOM_SEWN',
+      ownerId: 'u-sales-1',
+      closedById: 'u-sales-1',
+      externalFundiCost: 4800,
+      fundiPaidFrom: 'MPESA',
+      specVersion: 1,
+      specAmendments: [],
       sourceChannel: 'tiktok',
       milestonePhotos: [
         {
@@ -796,7 +811,7 @@ export function createSeedData(now = new Date()) {
         },
         {
           stage: 'tailoring',
-          label: 'Ripple Wave Heading, Fundi Juma Table',
+          label: 'Ripple Wave Heading, External Fundi Table',
           url: 'svg://tailoring-pleats',
           timestamp: iso(60 * 3),
           note: 'Double-stitched side hems and weighted lead bottom hem inspected.',
@@ -819,6 +834,14 @@ export function createSeedData(now = new Date()) {
       depositPaidKes: 186000,
       paymentMethod: 'rtgs',
       status: 'dispatched',
+      lifecycleStage: 'DISPATCHED',
+      fulfillmentType: 'FABRIC_ONLY',
+      ownerId: 'u-owner-1',
+      closedById: 'u-owner-1',
+      externalFundiCost: 0,
+      fundiPaidFrom: 'PENDING',
+      specVersion: 1,
+      specAmendments: [],
       sourceChannel: 'direct',
       milestonePhotos: [
         {
@@ -855,6 +878,14 @@ export function createSeedData(now = new Date()) {
       depositPaidKes: 75000,
       paymentMethod: 'mpesa',
       status: 'measured',
+      lifecycleStage: 'DEPOSIT_PAID',
+      fulfillmentType: 'CUSTOM_SEWN',
+      ownerId: 'u-owner-1',
+      closedById: 'u-sales-2',
+      externalFundiCost: 0,
+      fundiPaidFrom: 'PENDING',
+      specVersion: 1,
+      specAmendments: [],
       sourceChannel: 'google',
       milestonePhotos: [
         {
@@ -882,6 +913,17 @@ export function createSeedData(now = new Date()) {
       depositPaidKes: 0,
       paymentMethod: 'credit_14d',
       status: 'cutting',
+      lifecycleStage: 'DEPOSIT_PAID',
+      fulfillmentType: 'FABRIC_ONLY',
+      ownerId: 'u-owner-1',
+      closedById: 'u-owner-1',
+      creditApprovedByOwner: true,
+      creditApprovedBy: 'Abdi Noor',
+      creditApprovedAt: iso(60 * 5),
+      externalFundiCost: 0,
+      fundiPaidFrom: 'PENDING',
+      specVersion: 1,
+      specAmendments: [],
       sourceChannel: 'direct',
       milestonePhotos: [
         {
@@ -998,6 +1040,42 @@ export function createSeedData(now = new Date()) {
     },
   ];
 
+  const orderPayments: OrderPayment[] = [
+    {
+      id: 'op-seed-1',
+      orderId: 'ord-8821',
+      amountKes: 25000,
+      method: 'MPESA',
+      purpose: 'deposit',
+      reference: 'UA84K9L2MP',
+      payerPhone: '254722109876',
+      recordedBy: 'Hassan Ali',
+      createdAt: iso(60 * 24),
+    },
+    {
+      id: 'op-seed-2',
+      orderId: 'ord-8822',
+      amountKes: 75000,
+      method: 'MPESA',
+      purpose: 'deposit',
+      reference: 'UA85M3P9XQ',
+      payerPhone: '254711987654',
+      recordedBy: 'Abdi Noor',
+      createdAt: iso(60 * 16),
+    },
+    {
+      id: 'op-seed-3',
+      orderId: 'ord-8819',
+      amountKes: 186000,
+      method: 'RTGS',
+      purpose: 'b2b_invoice',
+      reference: 'RTGS-MSA-8819',
+      payerPhone: '254721998877',
+      recordedBy: 'Abdi Noor',
+      createdAt: iso(60 * 15),
+    },
+  ];
+
   return {
     shops,
     users,
@@ -1007,6 +1085,7 @@ export function createSeedData(now = new Date()) {
     leads,
     orders,
     orderItems,
+    orderPayments,
     mpesaTransactions,
   };
 }

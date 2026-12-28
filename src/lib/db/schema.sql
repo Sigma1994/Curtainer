@@ -16,7 +16,7 @@ CREATE TABLE shops (
 CREATE TABLE users (
   id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
   shop_id UUID NOT NULL REFERENCES shops(id) ON DELETE CASCADE,
-  role TEXT NOT NULL CHECK (role IN ('owner', 'salesman', 'fundi', 'b2b_dealer')),
+  role TEXT NOT NULL CHECK (role IN ('owner', 'rep', 'salesman', 'fundi', 'b2b_dealer')),
   full_name TEXT NOT NULL,
   company_or_town TEXT,
   phone TEXT NOT NULL,
@@ -77,7 +77,11 @@ CREATE TABLE leads (
   intent_score TEXT NOT NULL DEFAULT 'standard' CHECK (intent_score IN ('standard', 'high_ticket', 'b2b')),
   intent_reason TEXT,
   assigned_to UUID REFERENCES users(id),
-  status TEXT NOT NULL DEFAULT 'new' CHECK (status IN ('new', 'contacted', 'visit_booked', 'converted', 'lost')),
+  owner_id UUID REFERENCES users(id),
+  closed_by_id UUID REFERENCES users(id),
+  next_action_at TIMESTAMPTZ,
+  lost_reason TEXT,
+  status TEXT NOT NULL DEFAULT 'new' CHECK (status IN ('new', 'contacted', 'visit_booked', 'converted', 'lost', 'needs_followup', 'called', 'booked')),
   created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
   claimed_at TIMESTAMPTZ,
   sla_escalated_at TIMESTAMPTZ,
@@ -103,10 +107,38 @@ CREATE TABLE orders (
   status TEXT NOT NULL CHECK (status IN (
     'visit_booked', 'measured', 'cutting', 'tailoring', 'qc_ready', 'dispatched', 'installed', 'cancelled'
   )),
+  lifecycle_stage TEXT CHECK (lifecycle_stage IN (
+    'QUOTED', 'DEPOSIT_PAID', 'AT_FUNDI', 'QC_CHECK', 'READY_FOR_BALANCE', 'DISPATCHED', 'COMPLETED'
+  )),
+  fulfillment_type TEXT NOT NULL DEFAULT 'CUSTOM_SEWN' CHECK (fulfillment_type IN ('CUSTOM_SEWN', 'FABRIC_ONLY')),
+  qc_rework_flag BOOLEAN NOT NULL DEFAULT false,
+  qc_rework_note TEXT,
+  owner_id UUID REFERENCES users(id),
+  closed_by_id UUID REFERENCES users(id),
+  external_fundi_cost INT NOT NULL DEFAULT 0 CHECK (external_fundi_cost >= 0),
+  fundi_paid_from TEXT NOT NULL DEFAULT 'PENDING' CHECK (fundi_paid_from IN ('MPESA', 'CASH_DRAWER', 'PENDING')),
+  credit_approved_by_owner BOOLEAN NOT NULL DEFAULT false,
+  credit_approved_by TEXT,
+  credit_approved_at TIMESTAMPTZ,
+  spec_version INT NOT NULL DEFAULT 1,
+  spec_amendments JSONB NOT NULL DEFAULT '[]',
   milestone_photos JSONB NOT NULL DEFAULT '[]',
   waybill_info JSONB,
   created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
   UNIQUE (shop_id, order_code)
+);
+
+-- 6b. MULTI-ENTRY ORDER PAYMENTS LEDGER
+CREATE TABLE order_payments (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  order_id UUID NOT NULL REFERENCES orders(id) ON DELETE CASCADE,
+  amount_kes INT NOT NULL CHECK (amount_kes > 0),
+  method TEXT NOT NULL CHECK (method IN ('MPESA', 'CASH_DRAWER', 'RTGS')),
+  purpose TEXT NOT NULL CHECK (purpose IN ('visit_fee', 'deposit', 'balance', 'b2b_invoice')),
+  reference TEXT,
+  payer_phone TEXT,
+  recorded_by TEXT,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 
 -- 7. ORDER LINE ITEMS (Fundi QR Cut-Sheets)
@@ -171,3 +203,4 @@ CREATE INDEX idx_leads_sla ON leads (shop_id, status, created_at);
 CREATE INDEX idx_rolls_alloc ON fabric_rolls (fabric_id, status, available_meters);
 CREATE INDEX idx_orders_track ON orders (tracking_token);
 CREATE INDEX idx_mpesa_checkout ON mpesa_transactions (checkout_request_id);
+CREATE INDEX idx_order_payments_order ON order_payments (order_id, created_at);

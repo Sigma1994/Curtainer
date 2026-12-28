@@ -5,14 +5,27 @@ import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { createServer as createViteServer } from 'vite';
+import { z } from 'zod';
 import { dbSql, isSqlConfigured } from './src/db/index.ts';
 import {
   claimWebhookIdempotencyKey,
+  deleteFabricFromSql,
   ensureHydratedFromSql,
   getHeroImageUrlFromSql,
+  insertMpesaTxSql,
+  insertOrderPaymentSql,
+  loadWebhookEventsSql,
+  loadWhatsappWabaIdSql,
   persistFullStateToSql,
+  saveWebhookEventsSql,
+  saveWhatsappWabaIdSql,
   scheduleSqlPersist,
   setHeroImageUrlInSql,
+  upsertShopSettingsSql,
+  upsertSingleFabricSql,
+  upsertSingleLeadSql,
+  upsertSingleOrderSql,
+  type WebhookEventRecord,
 } from './src/db/persistence.ts';
 import { mediaAssets } from './src/db/schema.ts';
 import {
@@ -43,15 +56,41 @@ import { handleWhatsAppAdminMessage } from './src/lib/ai/whatsapp-admin-router.t
 import { calculateRoomQuote, type WindowSpecInput } from './src/lib/curtain-math.ts';
 import {
   buildExecutiveDailySummary,
+  checkAndRunScheduledDailySummaryAsync,
   dispatchDailySummaryToWhatsAppAsync,
   startDailySummaryScheduler,
 } from './src/lib/daily-summary.ts';
+import { buildComprehensiveAnalyticsBundle } from './src/lib/reporting/analytics-engine.ts';
+import {
+  computeMerchantMetrics,
+  computePaymentAndFundiSummary,
+  computeRepAttribution,
+  getFabricLowStockState,
+  getLeadMidpointKes,
+  getLeadPeriodLabel,
+  isLeadCalledStatus,
+  isLeadClosedStatus,
+  isLeadInPeriod,
+  isLeadNeedingReply,
+  isLeadOverdue,
+  isLeadVisitBookedStatus,
+  isOpenQuoteLead,
+  isRollLowStock,
+  LOW_STOCK_THRESHOLD_METERS,
+  normalizeLeadPeriod,
+} from './src/lib/metrics.ts';
 import { db } from './src/lib/db/repository.ts';
 import { adminAuth } from './src/lib/firebase-admin.ts';
-import { reserveFabricMetersAtomic } from './src/lib/inventory.ts';
+import {
+  recordManualSaleAtomic,
+  releaseOrderStockReservationAtomic,
+  reserveFabricMetersAtomic,
+  settleOrderStockDeductionAtomic,
+} from './src/lib/inventory.ts';
 import { getDarajaConfig, queryDarajaStkLive } from './src/lib/integrations/daraja-client.ts';
 import {
   downloadWhatsAppMediaAsDataUrl,
+  getAllowedAdminWhatsAppPhones,
   isEnvAllowlistedAdminPhone,
   isMetaWhatsAppConfigured,
   sendSmsLive,
@@ -62,6 +101,7 @@ import {
   computeMarketingAttribution,
   convertLeadToOrder,
   createLeadWithRouting,
+  reserveStockForConvertedOrder,
   runSlaSweep,
 } from './src/lib/leads.ts';
 import { logError, requestLoggerMiddleware } from './src/lib/logger.ts';
@@ -72,12 +112,31 @@ import {
   validateSafeHttpsImageUrl,
 } from './src/lib/media/cloudinary.ts';
 import {
+  assessPhotoQuality,
+  buildCloudinaryPublicId,
+  buildFabricPhotoAltText,
+  PHOTO_SLOT_SPECS,
+  removeFabricPhotoAsset,
+  upsertFabricPhotoAsset,
+} from './src/lib/media/photo-standards.ts';
+import type { FabricPhotoAsset, PhotoRole } from './src/lib/db/types.ts';
+import {
   initiateStkPushAsync,
   processC2bPaybill,
   processDarajaCallback,
   queryStkStatus,
   reconcilePendingStkPayments,
 } from './src/lib/mpesa.ts';
+import {
+  formatExternalFundiSpecSheet,
+  getDispatchGuardStatus,
+  isOwnerRole,
+  resolveFulfillmentType,
+  resolveOrderLifecycleStage,
+  summarizeOrderPayments,
+  toLegacyOrderStatus,
+  toLifecycleStage,
+} from './src/lib/order-lifecycle.ts';
 import { normalizeEastAfricaPhone, PhoneValidationError } from './src/lib/phone.ts';
 import { listAiTelemetry } from './src/lib/telemetry.ts';
 import {
@@ -109,6 +168,141 @@ const __dirname = path.dirname(__filename);
 type RawBodyRequest = Request & { rawBody?: Buffer };
 
 let fallbackHeroImageUrl: string | null = null;
+
+// --- Shared Zod Validation Schemas ---
+const fabricCategorySchema = z.enum(['main_curtain', 'sheer', 'blackout_lining', 'blinds']);
+const rollWidthSchema = z.union([z.literal(140), z.literal(280), z.literal(300)]);
+const wholesaleTiersSchema = z.object({
+  tier1_1_4: z.coerce.number().finite().min(100).optional(),
+  tier2_5_14: z.coerce.number().finite().min(100).optional(),
+  tier3_15_plus: z.coerce.number().finite().min(100).optional(),
+});
+const createFabricSchema = z.object({
+  name: z.string().trim().min(1, 'Curtain name and SKU are required.').max(120),
+  sku: z.string().trim().min(1, 'Curtain name and SKU are required.').max(40),
+  retailPriceKes: z.coerce.number().finite().min(100, 'Enter a valid retail price (minimum KES 100/m).'),
+  wholesalePriceKes: z.coerce.number().finite().min(100).optional(),
+  wholesaleTiers: wholesaleTiersSchema.optional(),
+  rollWidthCm: z.coerce.number().optional(),
+  rollLengthM: z.coerce.number().finite().min(5).max(200).optional(),
+  rollCount: z.coerce.number().finite().min(1).max(50).optional(),
+  category: z.string().optional(),
+  origin: z.string().trim().max(60).optional(),
+  blackoutRating: z.coerce.number().finite().min(0).max(100).optional(),
+  styleTag: z.string().trim().max(60).optional(),
+  swatchHex: z.string().trim().optional(),
+  photoUrl: z.string().trim().optional(),
+  isPublished: z.boolean().optional(),
+});
+const patchFabricSchema = z.object({
+  name: z.string().trim().min(1).max(120).optional(),
+  retailPriceKes: z.coerce.number().finite().min(100, 'Retail price must be at least KES 100/m.').optional(),
+  wholesalePriceKes: z.coerce.number().finite().min(100, 'Wholesale price must be at least KES 100/m.').optional(),
+  wholesaleTiers: wholesaleTiersSchema.optional(),
+  rollWidthCm: z.coerce.number().optional(),
+  rollLengthM: z.coerce.number().finite().min(5, 'Roll length must be between 5m and 200m.').max(200, 'Roll length must be between 5m and 200m.').optional(),
+  isPublished: z.boolean().optional(),
+});
+const stockToggleSchema = z.object({
+  status: z.enum(['low', 'in_stock']).optional(),
+});
+const patchMetersSchema = z.object({
+  rollId: z.string().trim().min(1).optional(),
+  availableMeters: z.coerce.number().finite().min(0).max(500),
+});
+const markPaidSchema = z.object({
+  amountKes: z.coerce.number().finite().positive('Enter a valid KES payment amount.'),
+  method: z.enum(['mpesa', 'cash', 'rtgs']).optional(),
+  receiptRef: z.string().trim().max(64).optional(),
+});
+const manualConvertSchema = z.object({
+  leadId: z.string().trim().optional(),
+  leadCode: z.string().trim().optional(),
+  depositPaidKes: z.coerce.number().finite().min(0, 'Enter a valid deposit amount (0 or higher).').default(0),
+  totalAgreedKes: z.union([z.literal(''), z.coerce.number().finite().positive('Enter a valid total order amount.')]).optional(),
+  paymentMethod: z.enum(['mpesa', 'cash', 'rtgs']).optional(),
+  receiptRef: z.string().trim().max(64).optional(),
+});
+const orderStatusEnum = z.enum([
+  'visit_booked',
+  'measured',
+  'cutting',
+  'tailoring',
+  'qc_ready',
+  'dispatched',
+  'installed',
+  'cancelled',
+]);
+const orderDetailsSchema = z.object({
+  status: orderStatusEnum.optional(),
+  measuredSummary: z.string().max(600).optional(),
+  deliveryNote: z.string().max(400).optional(),
+  photoUrl: z.string().max(1000).optional(),
+});
+const shopSettingsSchema = z.object({
+  name: z.string().trim().min(1).max(80).optional(),
+  mpesaShortcode: z.string().trim().min(1).max(32).optional(),
+  whatsappOfficialNumber: z.string().trim().min(1).max(32).optional(),
+  visitFeeKes: z.coerce.number().finite().min(0, 'Home visit fee must be between KES 0 and KES 20,000.').max(20000, 'Home visit fee must be between KES 0 and KES 20,000.').optional(),
+  adminWhatsappPhones: z.union([z.array(z.string()), z.string()]).optional(),
+  featureFlags: z
+    .object({
+      enableStaffDesk: z.boolean().optional(),
+      enableStaffLeadLogging: z.boolean().optional(),
+      enableDarajaStk: z.boolean().optional(),
+      enableFundiWorkbench: z.boolean().optional(),
+      enableWholesaleCredit: z.boolean().optional(),
+      enableWhatsappAdminBot: z.boolean().optional(),
+      enableExecutiveVault: z.boolean().optional(),
+    })
+    .optional(),
+});
+const addStaffSchema = z.object({
+  email: z.string().trim().email('Enter a valid email address.'),
+  fullName: z.string().trim().max(80).optional(),
+  role: z.enum(['owner', 'rep', 'staff', 'fundi']).optional(),
+});
+
+const leadStatusPatchSchema = z.object({
+  status: z.enum(['new', 'contacted', 'visit_booked', 'converted', 'lost', 'needs_followup', 'called', 'booked']),
+  nextActionAt: z.string().trim().max(64).optional().nullable(),
+  lostReason: z.string().trim().max(160).optional().nullable(),
+});
+
+const lifecycleStageEnum = z.enum([
+  'QUOTED',
+  'DEPOSIT_PAID',
+  'AT_FUNDI',
+  'QC_CHECK',
+  'READY_FOR_BALANCE',
+  'DISPATCHED',
+  'COMPLETED',
+]);
+
+const orderLifecyclePatchSchema = z.object({
+  lifecycleStage: lifecycleStageEnum.optional(),
+  fulfillmentType: z.enum(['CUSTOM_SEWN', 'FABRIC_ONLY']).optional(),
+  qcReworkFlag: z.boolean().optional(),
+  qcReworkNote: z.string().trim().max(400).optional(),
+  externalFundiCost: z.coerce.number().finite().min(0).max(5_000_000).optional(),
+  fundiPaidFrom: z.enum(['MPESA', 'CASH_DRAWER', 'PENDING']).optional(),
+});
+
+const orderPaymentCreateSchema = z.object({
+  amountKes: z.coerce.number().finite().positive('Enter a valid KES payment amount.'),
+  method: z.enum(['MPESA', 'CASH_DRAWER', 'RTGS']),
+  purpose: z.enum(['visit_fee', 'deposit', 'balance', 'b2b_invoice']).optional(),
+  reference: z.string().trim().max(64).optional(),
+  payerPhone: z.string().trim().max(32).optional(),
+});
+
+const specAmendmentSchema = z.object({
+  summary: z.string().trim().min(3, 'Describe the fabric or spec change.').max(400),
+  newTotalAgreedKes: z.coerce.number().finite().positive().optional(),
+  previousFabricSku: z.string().trim().max(40).optional(),
+  newFabricSku: z.string().trim().max(40).optional(),
+  measuredSummary: z.string().trim().max(600).optional(),
+});
 
 export function createApp() {
   const app = express();
@@ -148,7 +342,7 @@ export function createApp() {
       }
       if (['POST', 'PUT', 'PATCH', 'DELETE'].includes(req.method)) {
         res.on('finish', () => {
-          if (res.statusCode < 400) {
+          if (res.statusCode < 400 && !res.locals.skipFullSqlPersist) {
             scheduleSqlPersist(db);
           }
         });
@@ -226,59 +420,58 @@ export function createApp() {
     res.json({ ok: true, fabric: fab });
   });
 
-  app.post('/api/fabrics', requireStaffRole(['owner']), (req, res) => {
-    const body = req.body ?? {};
-    const name = String(body.name ?? '').trim();
-    const rawSku = String(body.sku ?? '').trim().toUpperCase();
-    const retailPriceKes = Math.round(Number(body.retailPriceKes));
-    const wholesaleBase = Math.round(
-      Number(body.wholesalePriceKes ?? (Number.isFinite(retailPriceKes) ? retailPriceKes * 0.65 : 0))
-    );
+  app.post('/api/fabrics', requireStaffRole(['owner']), async (req, res) => {
+    const parsed = createFabricSchema.safeParse(req.body ?? {});
+    if (!parsed.success) {
+      return res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid fabric payload.' });
+    }
+    const body = parsed.data;
+    const name = body.name;
+    const rawSku = body.sku.toUpperCase();
+    const retailPriceKes = Math.round(body.retailPriceKes);
+    const wholesaleBase = Math.round(body.wholesalePriceKes ?? body.wholesaleTiers?.tier1_1_4 ?? retailPriceKes * 0.65);
     const rollWidthRaw = Number(body.rollWidthCm ?? 280);
-    const rollWidthCm: 140 | 280 | 300 = rollWidthRaw === 140 ? 140 : rollWidthRaw === 300 ? 300 : 280;
-    const rollLengthM = Math.max(5, Math.min(200, Number(body.rollLengthM ?? 30) || 30));
-    const rollCount = Math.max(1, Math.min(50, Math.round(Number(body.rollCount ?? 5) || 5)));
-    const categoryRaw = String(body.category ?? 'main_curtain');
-    const category =
-      categoryRaw === 'sheer' || categoryRaw === 'blackout_lining' || categoryRaw === 'blinds'
-        ? categoryRaw
-        : 'main_curtain';
+    const rollWidthCm: 140 | 280 | 300 = rollWidthSchema.safeParse(rollWidthRaw).success
+      ? (rollWidthRaw as 140 | 280 | 300)
+      : 280;
+    const rollLengthM = Math.max(5, Math.min(200, body.rollLengthM ?? 30));
+    const rollCount = Math.max(1, Math.min(50, Math.round(body.rollCount ?? 5)));
+    const categoryParsed = fabricCategorySchema.safeParse(body.category ?? 'main_curtain');
+    const category = categoryParsed.success ? categoryParsed.data : 'main_curtain';
 
-    if (!name || !rawSku) {
-      return res.status(400).json({ error: 'Curtain name and SKU are required.' });
-    }
-    if (!Number.isFinite(retailPriceKes) || retailPriceKes < 100) {
-      return res.status(400).json({ error: 'Enter a valid retail price (minimum KES 100/m).' });
-    }
     if (db.getFabricBySku(rawSku)) {
       return res.status(409).json({ error: `A fabric with SKU ${rawSku} already exists.` });
     }
 
-    const safeWholesale = Math.max(100, Math.min(retailPriceKes, Number.isFinite(wholesaleBase) ? wholesaleBase : Math.round(retailPriceKes * 0.65)));
+    const safeWholesale = Math.max(100, Math.min(retailPriceKes, wholesaleBase));
+    const explicitTiers = body.wholesaleTiers;
+    const tier1 = Math.max(100, Math.round(explicitTiers?.tier1_1_4 ?? safeWholesale));
+    const tier2 = Math.max(100, Math.round(explicitTiers?.tier2_5_14 ?? tier1 * 0.94));
+    const tier3 = Math.max(100, Math.round(explicitTiers?.tier3_15_plus ?? tier1 * 0.88));
+
     const id = `fab-${rawSku.toLowerCase().replace(/[^a-z0-9]+/g, '-')}-${Date.now().toString(36)}`;
-    const uploadedPhotoUrl = typeof body.photoUrl === 'string' && body.photoUrl.trim() ? body.photoUrl.trim() : undefined;
     let safePhotoUrl: string | undefined;
-    if (uploadedPhotoUrl) {
-      const check = validateSafeHttpsImageUrl(uploadedPhotoUrl);
+    if (body.photoUrl) {
+      const check = validateSafeHttpsImageUrl(body.photoUrl);
       if (!check.ok || !check.url) return res.status(400).json({ error: check.error });
       safePhotoUrl = buildOptimizedCloudinaryUrl(check.url);
     }
 
-    const swatchHex = typeof body.swatchHex === 'string' && /^#[0-9a-fA-F]{6}$/.test(body.swatchHex) ? body.swatchHex : '#6E6256';
+    const swatchHex = body.swatchHex && /^#[0-9a-fA-F]{6}$/.test(body.swatchHex) ? body.swatchHex : '#6E6256';
     const fabric = {
       id,
       shopId: db.getShop().id,
       sku: rawSku,
       name,
-      category: category as 'main_curtain' | 'sheer' | 'blackout_lining' | 'blinds',
-      origin: String(body.origin ?? 'Turkey').trim() || 'Turkey',
+      category,
+      origin: body.origin || 'Turkey',
       rollWidthCm,
-      blackoutRating: Math.max(0, Math.min(100, Number(body.blackoutRating ?? 85) || 85)),
+      blackoutRating: Math.max(0, Math.min(100, body.blackoutRating ?? 85)),
       retailPriceKes,
       wholesaleTiers: {
-        tier1_1_4: safeWholesale,
-        tier2_5_14: Math.max(100, Math.round(safeWholesale * 0.94)),
-        tier3_15_plus: Math.max(100, Math.round(safeWholesale * 0.88)),
+        tier1_1_4: tier1,
+        tier2_5_14: tier2,
+        tier3_15_plus: tier3,
       },
       media: {
         swatchHex,
@@ -289,7 +482,7 @@ export function createApp() {
             : category === 'blinds'
             ? ('blinds' as const)
             : ('velvet' as const),
-        styleTag: String(body.styleTag ?? 'Shop Addition').trim() || 'Shop Addition',
+        styleTag: body.styleTag || 'Shop Addition',
         torchTestNote: 'Added via Fabrics & Prices manager.',
         lightPassPercent: category === 'sheer' ? 75 : 10,
         uploadedPhotoUrl: safePhotoUrl,
@@ -297,10 +490,13 @@ export function createApp() {
       estateTags: ['Kilimani', 'Eastleigh'],
       isPublished: body.isPublished !== false,
       isNewArrival: true,
+      standardRollMeters: rollLengthM,
       createdAt: new Date().toISOString(),
     };
 
     const result = db.addOrUpdateFabric(fabric, rollCount, rollLengthM);
+    res.locals.skipFullSqlPersist = true;
+    await upsertSingleFabricSql(result.fabric, db.listRolls(result.fabric.id));
     res.status(201).json({
       ok: true,
       fabric: db.listFabrics(true).find((f) => f.id === result.fabric.id) ?? result.fabric,
@@ -308,58 +504,49 @@ export function createApp() {
     });
   });
 
-  app.patch('/api/fabrics/:id', requireStaffRole(['owner']), (req, res) => {
+  app.patch('/api/fabrics/:id', requireStaffRole(['owner']), async (req, res) => {
+    const parsed = patchFabricSchema.safeParse(req.body ?? {});
+    if (!parsed.success) {
+      return res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid fabric update.' });
+    }
     const rawState = db.getRawState();
     const fab = rawState.fabrics.find((f) => f.id === req.params.id);
     if (!fab) return res.status(404).json({ error: 'Fabric not found' });
-    const body = req.body ?? {};
+    const body = parsed.data;
 
-    if (typeof body.name === 'string' && body.name.trim()) {
-      fab.name = body.name.trim();
+    if (body.name) {
+      fab.name = body.name;
     }
     if (body.retailPriceKes !== undefined) {
-      const rp = Math.round(Number(body.retailPriceKes));
-      if (!Number.isFinite(rp) || rp < 100) {
-        return res.status(400).json({ error: 'Retail price must be at least KES 100/m.' });
-      }
-      fab.retailPriceKes = rp;
+      fab.retailPriceKes = Math.round(body.retailPriceKes);
     }
-    if (body.wholesalePriceKes !== undefined) {
-      const wp = Math.round(Number(body.wholesalePriceKes));
-      if (!Number.isFinite(wp) || wp < 100) {
-        return res.status(400).json({ error: 'Wholesale price must be at least KES 100/m.' });
-      }
+    if (body.wholesaleTiers) {
+      // Explicit tier editing preserves untouched tiers and never forces 94%/88% recalculation
       fab.wholesaleTiers = {
-        tier1_1_4: wp,
-        tier2_5_14: Math.max(100, Math.round(wp * 0.94)),
-        tier3_15_plus: Math.max(100, Math.round(wp * 0.88)),
+        tier1_1_4: Math.round(body.wholesaleTiers.tier1_1_4 ?? fab.wholesaleTiers.tier1_1_4),
+        tier2_5_14: Math.round(body.wholesaleTiers.tier2_5_14 ?? fab.wholesaleTiers.tier2_5_14),
+        tier3_15_plus: Math.round(body.wholesaleTiers.tier3_15_plus ?? fab.wholesaleTiers.tier3_15_plus),
       };
-    } else if (body.wholesaleTiers && typeof body.wholesaleTiers === 'object') {
-      const t1 = Math.round(Number(body.wholesaleTiers.tier1_1_4 ?? fab.wholesaleTiers.tier1_1_4));
-      const t2 = Math.round(Number(body.wholesaleTiers.tier2_5_14 ?? fab.wholesaleTiers.tier2_5_14));
-      const t3 = Math.round(Number(body.wholesaleTiers.tier3_15_plus ?? fab.wholesaleTiers.tier3_15_plus));
-      if (t1 >= 100 && t2 >= 100 && t3 >= 100) {
-        fab.wholesaleTiers = { tier1_1_4: t1, tier2_5_14: t2, tier3_15_plus: t3 };
-      }
+    } else if (body.wholesalePriceKes !== undefined) {
+      // Only update tier 1; preserve custom tier2/tier3 pricing
+      fab.wholesaleTiers = {
+        ...fab.wholesaleTiers,
+        tier1_1_4: Math.round(body.wholesalePriceKes),
+      };
     }
-    if (body.rollWidthCm !== undefined) {
-      const rw = Number(body.rollWidthCm);
-      if (rw === 140 || rw === 280 || rw === 300) {
-        fab.rollWidthCm = rw;
-      }
+    if (body.rollWidthCm !== undefined && (body.rollWidthCm === 140 || body.rollWidthCm === 280 || body.rollWidthCm === 300)) {
+      fab.rollWidthCm = body.rollWidthCm;
     }
     if (typeof body.isPublished === 'boolean') {
       fab.isPublished = body.isPublished;
     }
+    let updatedRolls: typeof rawState.fabricRolls | undefined;
     if (body.rollLengthM !== undefined) {
-      const len = Number(body.rollLengthM);
-      if (!Number.isFinite(len) || len < 5 || len > 200) {
-        return res.status(400).json({ error: 'Roll length must be between 5m and 200m.' });
-      }
+      const len = body.rollLengthM;
       fab.standardRollMeters = len;
       const fabRolls = rawState.fabricRolls.filter((r) => r.fabricId === fab.id);
       if (fabRolls.length === 0) {
-        rawState.fabricRolls.push({
+        const created = {
           id: `roll-${fab.sku}-1-${Date.now()}`,
           fabricId: fab.id,
           rollCode: `${fab.sku}-R01`,
@@ -367,67 +554,205 @@ export function createApp() {
           initialMeters: len,
           availableMeters: len,
           reservedMeters: 0,
-          status: 'in_stock',
+          status: 'in_stock' as const,
           updatedAt: new Date().toISOString(),
-        });
+        };
+        rawState.fabricRolls.push(created);
+        updatedRolls = [created];
       } else {
         for (const r of fabRolls) {
+          const oldInitial = r.initialMeters;
           r.initialMeters = len;
+          if (r.reservedMeters === 0 && r.availableMeters === oldInitial) {
+            r.availableMeters = len;
+          }
           r.updatedAt = new Date().toISOString();
         }
+        updatedRolls = fabRolls;
       }
     }
 
+    res.locals.skipFullSqlPersist = true;
+    await upsertSingleFabricSql(fab, updatedRolls);
     res.json({
       ok: true,
       fabric: db.listFabrics(true).find((f) => f.id === fab.id) ?? fab,
     });
   });
 
-  app.patch('/api/fabrics/:id/stock-toggle', requireStaffRole(['owner']), (req, res) => {
+  app.patch('/api/fabrics/:id/stock-toggle', requireStaffRole(['owner']), async (req, res) => {
+    const parsed = stockToggleSchema.safeParse(req.body ?? {});
+    if (!parsed.success) {
+      return res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid stock status.' });
+    }
     const rawState = db.getRawState();
     const fab = rawState.fabrics.find((f) => f.id === req.params.id);
     if (!fab) return res.status(404).json({ error: 'Fabric not found' });
     const fabRolls = rawState.fabricRolls.filter((r) => r.fabricId === fab.id);
-    const currentlyLow = fabRolls.some((r) => r.status === 'low' || r.availableMeters - r.reservedMeters < 6);
-    const nextStatus = req.body?.status === 'low' || req.body?.status === 'in_stock'
-      ? req.body.status
-      : currentlyLow
-      ? 'in_stock'
-      : 'low';
+    const stockState = getFabricLowStockState(fab, fabRolls, LOW_STOCK_THRESHOLD_METERS);
+    const physicallyLow = stockState.physicallyLow;
+    const nextStatus = parsed.data.status ?? (fab.lowStockManual ? 'in_stock' : physicallyLow ? 'in_stock' : 'low');
 
+    // Non-destructive manual low-stock flag: never overwrite real warehouse availableMeters
     fab.lowStockManual = nextStatus === 'low';
-    for (const r of fabRolls) {
-      r.status = nextStatus;
-      if (nextStatus === 'in_stock' && r.availableMeters - r.reservedMeters < 6) {
-        r.availableMeters = Math.max(r.initialMeters || 30, r.reservedMeters + 20);
-      } else if (nextStatus === 'low' && r.availableMeters - r.reservedMeters >= 6) {
-        r.availableMeters = r.reservedMeters + 4;
-      }
-      r.updatedAt = new Date().toISOString();
-    }
+    res.locals.skipFullSqlPersist = true;
+    await upsertSingleFabricSql(fab);
 
     res.json({
       ok: true,
-      status: nextStatus,
+      status: fab.lowStockManual || physicallyLow ? 'low' : 'in_stock',
+      lowStockManual: fab.lowStockManual,
+      physicallyLow,
       fabric: db.listFabrics(true).find((f) => f.id === fab.id) ?? fab,
     });
   });
 
-  app.patch('/api/fabrics/:id/photo', requireStaffRole(['owner']), (req, res) => {
+  app.patch('/api/fabrics/:id/meters', requireStaffRole(['owner']), async (req: AuthenticatedRequest, res) => {
+    const parsed = patchMetersSchema.safeParse(req.body ?? {});
+    if (!parsed.success) {
+      return res.status(400).json({ error: parsed.error.issues[0]?.message || 'Enter valid roll meters (0–500).' });
+    }
+    const rawState = db.getRawState();
+    const fab = rawState.fabrics.find((f) => f.id === req.params.id);
+    if (!fab) return res.status(404).json({ error: 'Fabric not found' });
+    const fabRolls = rawState.fabricRolls.filter((r) => r.fabricId === fab.id);
+    const targetRoll = parsed.data.rollId
+      ? fabRolls.find((r) => r.id === parsed.data.rollId)
+      : fabRolls[0];
+    if (!targetRoll) return res.status(404).json({ error: 'Roll not found for this fabric.' });
+    const prevAvailable = targetRoll.availableMeters;
+    const nextAvailable = Number(parsed.data.availableMeters.toFixed(1));
+    const delta = Number((nextAvailable - prevAvailable).toFixed(2));
+    targetRoll.availableMeters = nextAvailable;
+    const unreserved = Number((targetRoll.availableMeters - targetRoll.reservedMeters).toFixed(1));
+    targetRoll.status = unreserved <= 0 ? 'depleted' : unreserved < LOW_STOCK_THRESHOLD_METERS ? 'low' : 'in_stock';
+    targetRoll.updatedAt = new Date().toISOString();
+
+    if (delta !== 0) {
+      db.recordStockMovement({
+        fabricId: fab.id,
+        fabricSku: fab.sku,
+        rollId: targetRoll.id,
+        rollCode: targetRoll.rollCode,
+        dyeLot: targetRoll.dyeLot,
+        type: 'stocktake_adjust',
+        availableDelta: delta,
+        reservedDelta: 0,
+        referenceType: 'admin_portal',
+        referenceCode: targetRoll.rollCode,
+        actor: req.staffUser?.fullName || req.staffUser?.email || 'Owner Admin',
+        note: `Stocktake edit: ${prevAvailable.toFixed(1)}m → ${nextAvailable.toFixed(1)}m`,
+        createdAt: targetRoll.updatedAt,
+      });
+    }
+
+    const fabState = getFabricLowStockState(fab, fabRolls, LOW_STOCK_THRESHOLD_METERS);
+    const fabRollIds = new Set(fabRolls.map((r) => r.id));
+
+    // Keep Insights & Receipts Low Stock Alerts strictly synchronized with SKU-level shortages
+    rawState.lowStockAlerts = rawState.lowStockAlerts.filter((a) => !fabRollIds.has(a.rollId));
+    if (fabState.physicallyLow) {
+      rawState.lowStockAlerts.unshift({
+        id: `alert-${targetRoll.id}-${Date.now()}`,
+        rollId: targetRoll.id,
+        rollCode: targetRoll.rollCode,
+        fabricSku: fab.sku,
+        remainingMeters: fabState.totalUnreservedMeters,
+        createdAt: targetRoll.updatedAt,
+      });
+    }
+
+    res.locals.skipFullSqlPersist = true;
+    await upsertSingleFabricSql(fab, [targetRoll]);
+    res.json({
+      ok: true,
+      roll: targetRoll,
+      physicallyLow: fabState.physicallyLow,
+      rollRemnant: isRollLowStock(targetRoll, LOW_STOCK_THRESHOLD_METERS) && !fabState.physicallyLow,
+      lowStockManual: Boolean(fab.lowStockManual),
+      fabric: db.listFabrics(true).find((f) => f.id === fab.id) ?? fab,
+    });
+  });
+
+  app.post('/api/fabrics/:id/manual-sale', requireStaffRole(['owner', 'rep', 'staff']), async (req: AuthenticatedRequest, res) => {
+    const meters = Number(req.body?.metersSold);
+    const rollCode = req.body?.rollCode ? String(req.body.rollCode).trim() : undefined;
+    const preferredRollId = req.body?.rollId ? String(req.body.rollId).trim() : undefined;
+    const paymentMethodRaw = String(req.body?.paymentMethod ?? 'cash').toLowerCase();
+    const paymentMethod =
+      paymentMethodRaw === 'mpesa' || paymentMethodRaw === 'rtgs' || paymentMethodRaw === 'other'
+        ? paymentMethodRaw
+        : 'cash';
+    const note = req.body?.note ? String(req.body.note).trim().slice(0, 200) : undefined;
+    const referenceCode = req.body?.referenceCode ? String(req.body.referenceCode).trim().slice(0, 64) : undefined;
+
+    const result = await recordManualSaleAtomic(
+      {
+        fabricIdOrSku: req.params.id,
+        metersSold: meters,
+        preferredRollId,
+        rollCode,
+        paymentMethod,
+        referenceType: 'admin_portal',
+        referenceCode,
+        actor: req.staffUser?.fullName || req.staffUser?.email || 'Counter Staff',
+        note,
+      },
+      db
+    );
+    if (!result.ok) {
+      const status = result.code === 'NOT_FOUND' ? 404 : result.code === 'INSUFFICIENT_DYELOT_STOCK' ? 409 : 400;
+      return res.status(status).json({ error: result.message, code: result.code, availableMaxMeters: result.availableMaxMeters });
+    }
+    const touchedIds = new Set(result.allocations.map((a) => a.rollId));
+    const touchedRolls = db.listRolls(result.fabric.id).filter((r) => touchedIds.has(r.id));
+    res.locals.skipFullSqlPersist = true;
+    await upsertSingleFabricSql(result.fabric, touchedRolls);
+    res.status(201).json({
+      ...result,
+      fabric: db.listFabrics(true).find((f) => f.id === result.fabric.id) ?? result.fabric,
+    });
+  });
+
+  app.get('/api/inventory/movements', requireStaffRole(['owner', 'rep', 'staff']), (req, res) => {
+    const fabricId = req.query.fabricId ? String(req.query.fabricId) : undefined;
+    const fabricSku = req.query.sku ? String(req.query.sku) : undefined;
+    const type = req.query.type ? (String(req.query.type) as any) : undefined;
+    const limit = req.query.limit ? Number(req.query.limit) : 100;
+    res.json({
+      ok: true,
+      movements: db.listStockMovements({ fabricId, fabricSku, type, limit }),
+    });
+  });
+
+  app.patch('/api/fabrics/:id/photo', requireStaffRole(['owner']), async (req, res) => {
     const rawState = db.getRawState();
     const fab = rawState.fabrics.find((f) => f.id === req.params.id);
     if (!fab) return res.status(404).json({ error: 'Fabric not found' });
     const rawUrl = String(req.body?.photoUrl ?? '').trim();
     if (!rawUrl) {
       fab.media.uploadedPhotoUrl = undefined;
+      res.locals.skipFullSqlPersist = true;
+      await upsertSingleFabricSql(fab);
       return res.json({ ok: true, fabric: fab });
     }
     const check = validateSafeHttpsImageUrl(rawUrl);
     if (!check.ok || !check.url) return res.status(400).json({ error: check.error });
     const optimized = buildOptimizedCloudinaryUrl(check.url);
     fab.media.uploadedPhotoUrl = optimized;
+    res.locals.skipFullSqlPersist = true;
+    await upsertSingleFabricSql(fab);
     res.json({ ok: true, fabric: fab, photoUrl: optimized });
+  });
+
+  app.delete('/api/fabrics/:id', requireStaffRole(['owner']), async (req, res) => {
+    const result = db.deleteFabric(req.params.id);
+    if (!result.ok) {
+      return res.status(result.code === 'NOT_FOUND' ? 404 : 409).json({ error: result.error });
+    }
+    res.locals.skipFullSqlPersist = true;
+    await deleteFabricFromSql(req.params.id);
+    res.json({ ok: true, id: req.params.id, sku: result.fabric.sku });
   });
 
   app.patch('/api/gallery/:id/photo', requireStaffRole(['owner']), (req, res) => {
@@ -478,7 +803,30 @@ export function createApp() {
   });
 
   app.post('/api/media/upload', requireStaffRole(['owner', 'staff', 'fundi']), async (req: AuthenticatedRequest, res) => {
-    const { dataUrl, folder, targetType, targetId, externalUrl } = req.body ?? {};
+    const { dataUrl, folder, targetType, targetId, externalUrl, role, altText, width: clientWidth, height: clientHeight } = req.body ?? {};
+    const normalizedTargetType = String(targetType || 'general').trim().toLowerCase();
+    if (
+      (normalizedTargetType === 'hero' || normalizedTargetType === 'fabric' || normalizedTargetType === 'lookbook') &&
+      req.staffUser?.role !== 'owner'
+    ) {
+      return res.status(403).json({
+        error: 'Only the shop owner can upload or replace storefront hero, fabric, or lookbook photos.',
+      });
+    }
+
+    const validRoles = new Set<PhotoRole>(['hero', 'macro', 'light_test', 'installation']);
+    const requestedRole: PhotoRole =
+      typeof role === 'string' && validRoles.has(role as PhotoRole)
+        ? (role as PhotoRole)
+        : normalizedTargetType === 'lookbook'
+          ? 'installation'
+          : 'hero';
+
+    const rawState = db.getRawState();
+    const targetFabric =
+      normalizedTargetType === 'fabric' && typeof targetId === 'string'
+        ? rawState.fabrics.find((f) => f.id === targetId)
+        : undefined;
 
     let finalProvider = 'cloudinary';
     let finalPublicId: string | null = null;
@@ -486,6 +834,8 @@ export function createApp() {
     let finalOptimizedUrl = '';
     let finalMime = 'image/jpeg';
     let finalBytes = 0;
+    let finalWidth: number | undefined = typeof clientWidth === 'number' && clientWidth > 0 ? clientWidth : undefined;
+    let finalHeight: number | undefined = typeof clientHeight === 'number' && clientHeight > 0 ? clientHeight : undefined;
 
     if (typeof externalUrl === 'string' && externalUrl.trim()) {
       const check = validateSafeHttpsImageUrl(externalUrl);
@@ -496,10 +846,21 @@ export function createApp() {
       finalUrl = check.url;
       finalOptimizedUrl = buildOptimizedCloudinaryUrl(check.url);
     } else if (typeof dataUrl === 'string' && dataUrl.trim()) {
+      const seq = targetFabric ? (targetFabric.media.installationPhotoUrls?.length ?? 0) + 1 : 1;
+      const structuredFolder = targetFabric
+        ? `fabrics/${targetFabric.sku.replace(/[^A-Za-z0-9_-]/g, '')}`
+        : typeof folder === 'string'
+          ? folder
+          : String(targetType || 'general');
+      const structuredHint = targetFabric
+        ? buildCloudinaryPublicId(targetFabric.sku, requestedRole, seq)
+        : typeof targetId === 'string'
+          ? targetId
+          : undefined;
       const uploaded = await uploadImageToCloudinary({
         dataUrl,
-        folder: typeof folder === 'string' ? folder : String(targetType || 'general'),
-        publicIdHint: typeof targetId === 'string' ? targetId : undefined,
+        folder: structuredFolder,
+        publicIdHint: structuredHint,
       });
       if (!uploaded.ok) {
         return res.status(uploaded.status).json({ error: uploaded.error });
@@ -509,9 +870,18 @@ export function createApp() {
       finalOptimizedUrl = uploaded.optimizedUrl;
       finalMime = uploaded.mimeType;
       finalBytes = uploaded.sizeBytes;
+      if (uploaded.width) finalWidth = uploaded.width;
+      if (uploaded.height) finalHeight = uploaded.height;
     } else {
       return res.status(400).json({ error: 'Provide either a photo file (dataUrl) or an external https:// URL.' });
     }
+
+    const quality = assessPhotoQuality({
+      width: finalWidth,
+      height: finalHeight,
+      role: requestedRole,
+      sizeBytes: finalBytes || undefined,
+    });
 
     const assetId = `med-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
     if (isSqlConfigured()) {
@@ -535,10 +905,25 @@ export function createApp() {
     }
 
     // Optional immediate attachment to Fabric / Lookbook / Hero
-    const rawState = db.getRawState();
-    if (targetType === 'fabric' && typeof targetId === 'string') {
-      const fab = rawState.fabrics.find((f) => f.id === targetId);
-      if (fab) fab.media.uploadedPhotoUrl = finalOptimizedUrl;
+    let savedPhotoAsset: FabricPhotoAsset | null = null;
+    if (targetFabric) {
+      savedPhotoAsset = {
+        id: assetId,
+        role: requestedRole,
+        url: finalOptimizedUrl,
+        altText:
+          typeof altText === 'string' && altText.trim()
+            ? altText.trim().slice(0, 180)
+            : buildFabricPhotoAltText(targetFabric, requestedRole),
+        width: finalWidth,
+        height: finalHeight,
+        uploadedVia: finalProvider === 'external_url' ? 'external' : 'admin',
+        qualityWarnings: quality.warnings.length > 0 ? quality.warnings : undefined,
+        uploadedAt: new Date().toISOString(),
+      };
+      targetFabric.media = upsertFabricPhotoAsset(targetFabric.media, savedPhotoAsset);
+      res.locals.skipFullSqlPersist = true;
+      await upsertSingleFabricSql(targetFabric, db.listRolls(targetFabric.id));
     } else if (targetType === 'lookbook' && typeof targetId === 'string') {
       const gal = rawState.installationGallery.find((g) => g.id === targetId);
       if (gal) gal.uploadedImageUrl = finalOptimizedUrl;
@@ -556,8 +941,28 @@ export function createApp() {
         optimizedUrl: finalOptimizedUrl,
         targetType: targetType || 'general',
         targetId: targetId || null,
+        role: requestedRole,
+        slotLabel: PHOTO_SLOT_SPECS[requestedRole].shortLabel,
+        width: finalWidth,
+        height: finalHeight,
       },
+      photoAsset: savedPhotoAsset,
+      qualityWarnings: quality.warnings,
+      media: targetFabric?.media ?? null,
     });
+  });
+
+  app.delete('/api/fabrics/:id/photos', requireStaffRole(['owner']), async (req, res) => {
+    const fab = db.getFabricById(req.params.id);
+    if (!fab) return res.status(404).json({ error: 'Fabric not found.' });
+    const assetIdOrUrl = String(req.body?.assetId || req.body?.url || req.query.assetId || '').trim();
+    if (!assetIdOrUrl) {
+      return res.status(400).json({ error: 'Provide assetId or url to remove.' });
+    }
+    fab.media = removeFabricPhotoAsset(fab.media, assetIdOrUrl);
+    res.locals.skipFullSqlPersist = true;
+    await upsertSingleFabricSql(fab, db.listRolls(fab.id));
+    res.json({ ok: true, media: fab.media });
   });
 
   // --- Public Customer Lead Submission ---
@@ -575,15 +980,33 @@ export function createApp() {
   });
 
   // --- Protected Staff / Owner Lead Routes ---
-  app.get('/api/leads', requireStaffRole(['owner', 'staff']), (_req, res) => {
+  app.get('/api/leads', requireStaffRole(['owner', 'rep', 'staff']), (_req, res) => {
     res.json({ leads: db.listLeads(), users: db.listUsers() });
   });
 
-  app.patch('/api/leads/:id/claim', requireStaffRole(['owner', 'staff']), (req, res) => {
+  app.patch('/api/leads/:id/claim', requireStaffRole(['owner', 'rep', 'staff']), (req: AuthenticatedRequest, res) => {
     const lead = db.getLeadById(req.params.id);
     if (!lead) return res.status(404).json({ error: 'Lead not found' });
     lead.status = 'contacted';
     lead.claimedAt = lead.claimedAt ?? new Date().toISOString();
+    if (!lead.ownerId && req.staffUser?.fullName) {
+      lead.ownerId = req.staffUser.fullName;
+    }
+    res.json({ ok: true, lead });
+  });
+
+  app.patch('/api/leads/:id/takeover', requireStaffRole(['owner', 'rep', 'staff']), async (req: AuthenticatedRequest, res) => {
+    const lead = db.getLeadById(req.params.id);
+    if (!lead) return res.status(404).json({ error: 'Lead not found' });
+    const nextOwner = String(req.body?.ownerId ?? req.staffUser?.fullName ?? req.staffUser?.email ?? 'Rep').trim();
+    lead.ownerId = nextOwner;
+    lead.assignedTo = nextOwner;
+    lead.claimedAt = lead.claimedAt ?? new Date().toISOString();
+    if (lead.status === 'new' || lead.status === 'needs_followup') {
+      lead.status = 'contacted';
+    }
+    res.locals.skipFullSqlPersist = true;
+    await upsertSingleLeadSql(lead);
     res.json({ ok: true, lead });
   });
 
@@ -594,24 +1017,57 @@ export function createApp() {
     const user = db.getUserById(userId);
     if (!user) return res.status(404).json({ error: 'Target staff not found' });
     lead.assignedTo = user.id;
+    lead.ownerId = user.id;
     res.json({ ok: true, lead, assignedToName: user.fullName });
   });
 
-  app.post('/api/leads/sla-sweep', requireStaffRole(['owner', 'staff']), (req, res) => {
+  app.post('/api/leads/sla-sweep', requireStaffRole(['owner', 'rep', 'staff']), (req, res) => {
     const forceBusinessHours = req.body?.forceBusinessHours ?? true;
     const sweep = runSlaSweep({ forceBusinessHours });
     res.json(sweep);
   });
 
-  // --- Lightweight Staff Desk Endpoints (Gated by enableStaffDesk) ---
+  // --- Lightweight Generalist Staff Desk Endpoints (Gated by enableStaffDesk) ---
   app.get('/api/staff/leads', (_req, res, next) => {
     if (!db.getShop().featureFlags?.enableStaffDesk) {
       return res.status(404).json({ error: 'Staff Desk is not enabled.' });
     }
     next();
-  }, requireStaffRole(['owner', 'staff']), (_req, res) => {
+  }, requireStaffRole(['owner', 'rep', 'staff']), (_req, res) => {
     res.json({
       leads: db.listLeads(),
+      requireLeadLogging: Boolean(db.getShop().featureFlags?.enableStaffLeadLogging),
+    });
+  });
+
+  app.get('/api/staff/desk', (_req, res, next) => {
+    if (!db.getShop().featureFlags?.enableStaffDesk) {
+      return res.status(404).json({ error: 'Staff Desk is not enabled.' });
+    }
+    next();
+  }, requireStaffRole(['owner', 'rep', 'staff']), (_req, res) => {
+    const allOrders = db.listOrders().map((order) => {
+      const payments = db.listOrderPayments(order.id);
+      return {
+        ...order,
+        lifecycleStage: resolveOrderLifecycleStage(order),
+        fulfillmentType: resolveFulfillmentType(order),
+        payments,
+        paymentSummary: summarizeOrderPayments(payments, order),
+        dispatchGuard: getDispatchGuardStatus(order),
+      };
+    });
+    res.json({
+      leads: db.listLeads(),
+      orders: allOrders,
+      fabrics: db.listFabrics(false),
+      users: db.listUsers().map(({ passwordHash: _ph, passwordSalt: _ps, ...safe }) => safe),
+      shop: {
+        name: db.getShop().name,
+        mpesaShortcode: db.getShop().mpesaShortcode,
+        visitFeeKes: db.getShop().visitFeeKes,
+        enableDarajaStk: Boolean(db.getShop().featureFlags?.enableDarajaStk),
+      },
       requireLeadLogging: Boolean(db.getShop().featureFlags?.enableStaffLeadLogging),
     });
   });
@@ -621,16 +1077,27 @@ export function createApp() {
       return res.status(404).json({ error: 'Staff Desk is not enabled.' });
     }
     next();
-  }, requireStaffRole(['owner', 'staff']), (req, res) => {
+  }, requireStaffRole(['owner', 'rep', 'staff']), (req: AuthenticatedRequest, res) => {
     const lead = db.getLeadById(req.params.id);
     if (!lead) return res.status(404).json({ error: 'Inquiry not found' });
     const status = String(req.body?.status ?? '');
-    if (status !== 'needs_followup' && status !== 'called' && status !== 'booked') {
-      return res.status(400).json({ error: 'Status must be needs_followup, called, or booked.' });
+    if (status !== 'needs_followup' && status !== 'called' && status !== 'booked' && status !== 'lost') {
+      return res.status(400).json({ error: 'Status must be needs_followup, called, booked, or lost.' });
     }
     lead.status = status;
     if (status === 'called' || status === 'booked') {
       lead.claimedAt = lead.claimedAt ?? new Date().toISOString();
+      if (!lead.ownerId && req.staffUser?.fullName) {
+        lead.ownerId = req.staffUser.fullName;
+      }
+    }
+    if (status === 'lost' && typeof req.body?.lostReason === 'string') {
+      lead.lostReason = req.body.lostReason.trim().slice(0, 160);
+    }
+    if (typeof req.body?.nextActionAt === 'string' && req.body.nextActionAt.trim()) {
+      lead.nextActionAt = req.body.nextActionAt.trim();
+    } else if (req.body?.nextActionAt === null) {
+      lead.nextActionAt = undefined;
     }
     res.json({ ok: true, lead });
   });
@@ -774,9 +1241,36 @@ export function createApp() {
   const sanitizeOrderForClientTracker = (order: NonNullable<ReturnType<typeof db.getOrderByTrackingTokenOnly>>) => {
     const digits = String(order.customerPhone ?? '').replace(/\D/g, '');
     const last4 = digits.length >= 4 ? digits.slice(-4) : '';
-    const { leadId: _leadId, dealerUserId: _dealerUserId, sourceChannel: _sourceChannel, ...safeOrder } = order;
+    const {
+      leadId: _leadId,
+      dealerUserId: _dealerUserId,
+      sourceChannel: _sourceChannel,
+      externalFundiCost: _externalFundiCost,
+      fundiPaidFrom: _fundiPaidFrom,
+      qcReworkFlag: _qcReworkFlag,
+      qcReworkNote: _qcReworkNote,
+      ownerId: _ownerId,
+      closedById: _closedById,
+      creditApprovedBy: _creditApprovedBy,
+      creditApprovedAt: _creditApprovedAt,
+      specAmendments: _specAmendments,
+      ...safeOrder
+    } = order;
+    // Strip any internal rework, fundi payout, or margin notes before sending to buyer tracker
+    const safeMilestones = (order.milestonePhotos ?? [])
+      .filter((mp) => !/\b(rework|fundi payout|cash drawer|margin|floor override|credit approved)\b/i.test(`${mp.label} ${mp.note}`))
+      .map((mp) => ({
+        stage: mp.stage,
+        label: mp.label.replace(/\bexternal fundi\b/gi, 'tailoring partner'),
+        url: mp.url,
+        timestamp: mp.timestamp,
+        note: mp.note.replace(/\bexternal fundi\b/gi, 'tailoring partner'),
+      }));
     return {
       ...safeOrder,
+      lifecycleStage: resolveOrderLifecycleStage(order),
+      fulfillmentType: resolveFulfillmentType(order),
+      milestonePhotos: safeMilestones,
       customerPhone: '',
       customerPhoneMasked: last4 ? `•••• ${last4}` : '',
     };
@@ -788,7 +1282,7 @@ export function createApp() {
 
     const bearer = extractBearerToken(req);
     const hasTrackerSession = verifyOrderTrackerToken(bearer, order.trackingToken);
-    const staffUser = hasTrackerSession ? null : await tryVerifyStaffBearer(req, ['owner', 'staff', 'fundi']);
+    const staffUser = hasTrackerSession ? null : await tryVerifyStaffBearer(req, ['owner', 'rep', 'staff', 'fundi']);
 
     if (!hasTrackerSession && !staffUser) {
       return res.json({
@@ -828,20 +1322,36 @@ export function createApp() {
     });
   });
 
-  app.post('/api/orders/milestone', requireStaffRole(['owner', 'staff']), (req, res) => {
+  app.post('/api/orders/milestone', requireStaffRole(['owner', 'rep', 'staff']), (req, res) => {
     try {
       const { orderId, stage, label, note, photoUrl } = req.body;
+      const existing = db.getOrderById(orderId);
+      if (existing && (stage === 'dispatched' || String(stage).toUpperCase() === 'DISPATCHED')) {
+        const guard = getDispatchGuardStatus(existing);
+        if (!guard.allowed) {
+          return res.status(409).json({ error: guard.reason, code: 'DISPATCH_LOCKED' });
+        }
+      }
       const order = advanceOrderMilestone(orderId, stage, label, note, photoUrl);
+      order.lifecycleStage = toLifecycleStage(order.status);
       res.json({ ok: true, order });
     } catch (err) {
       res.status(400).json({ error: (err as Error).message });
     }
   });
 
-  app.post('/api/orders/waybill', requireStaffRole(['owner', 'staff']), (req, res) => {
+  app.post('/api/orders/waybill', requireStaffRole(['owner', 'rep', 'staff']), (req, res) => {
     try {
       const { orderId, ...waybill } = req.body;
+      const existing = db.getOrderById(orderId);
+      if (existing) {
+        const guard = getDispatchGuardStatus(existing);
+        if (!guard.allowed) {
+          return res.status(409).json({ error: guard.reason, code: 'DISPATCH_LOCKED' });
+        }
+      }
       const order = attachCargoWaybill(orderId, waybill);
+      order.lifecycleStage = 'DISPATCHED';
       res.json({ ok: true, order });
     } catch (err) {
       if (err instanceof PhoneValidationError) {
@@ -851,21 +1361,238 @@ export function createApp() {
     }
   });
 
-  app.post('/api/orders/:id/mark-paid', requireStaffRole(['owner']), (req, res) => {
+  // --- 7-Stage Lifecycle, External Fundi Spec Sheet, Credit Approval & Multi-Entry Payment Ledger ---
+  app.get('/api/orders/:id/payments', requireStaffRole(['owner', 'rep', 'staff']), (req, res) => {
     const order = db.getOrderById(req.params.id);
     if (!order) return res.status(404).json({ error: 'Order not found.' });
-    const amountKes = Math.round(Number(req.body?.amountKes));
-    if (!Number.isFinite(amountKes) || amountKes <= 0) {
-      return res.status(400).json({ error: 'Enter a valid KES payment amount.' });
+    const payments = db.listOrderPayments(order.id);
+    res.json({
+      ok: true,
+      orderId: order.id,
+      payments,
+      summary: summarizeOrderPayments(payments, order),
+      dispatchGuard: getDispatchGuardStatus(order),
+    });
+  });
+
+  app.post('/api/orders/:id/payments', requireStaffRole(['owner', 'rep', 'staff']), async (req: AuthenticatedRequest, res) => {
+    const order = db.getOrderById(req.params.id);
+    if (!order) return res.status(404).json({ error: 'Order not found.' });
+    const parsed = orderPaymentCreateSchema.safeParse(req.body ?? {});
+    if (!parsed.success) {
+      return res.status(400).json({ error: parsed.error.issues[0]?.message || 'Enter a valid payment entry.' });
     }
-    const methodRaw = String(req.body?.method ?? 'mpesa');
-    const method: 'mpesa' | 'cash' | 'rtgs' =
-      methodRaw === 'cash' || methodRaw === 'rtgs' ? methodRaw : 'mpesa';
-    const receiptRef = String(req.body?.receiptRef ?? '').trim().toUpperCase();
+    const amountKes = Math.round(parsed.data.amountKes);
+    const nowIso = new Date().toISOString();
+    const reference = (parsed.data.reference ?? '').trim().toUpperCase() || `${parsed.data.method}-${Date.now().toString().slice(-6)}`;
+    const purpose = parsed.data.purpose ?? (order.depositPaidKes > 0 ? 'balance' : 'deposit');
+
+    const payment = db.addOrderPayment({
+      id: `op-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      orderId: order.id,
+      amountKes,
+      method: parsed.data.method,
+      purpose,
+      reference,
+      payerPhone: parsed.data.payerPhone?.trim() || order.customerPhone,
+      recordedBy: req.staffUser?.fullName || req.staffUser?.email || 'Team Member',
+      createdAt: nowIso,
+    });
+
+    const payments = db.listOrderPayments(order.id);
+    const summary = summarizeOrderPayments(payments, {
+      totalAgreedKes: order.totalAgreedKes,
+      depositPaidKes: Math.min(order.totalAgreedKes, order.depositPaidKes + amountKes),
+    });
+    order.depositPaidKes = Math.min(order.totalAgreedKes, summary.effectivePaidKes);
+    order.paymentMethod =
+      parsed.data.method === 'CASH_DRAWER' ? 'cash' : parsed.data.method === 'RTGS' ? 'rtgs' : 'mpesa';
+    if (!order.closedById && req.staffUser?.fullName) {
+      order.closedById = req.staffUser.fullName;
+    }
+    if (order.depositPaidKes > 0 && resolveOrderLifecycleStage(order) === 'QUOTED') {
+      order.lifecycleStage = 'DEPOSIT_PAID';
+      order.status = toLegacyOrderStatus('DEPOSIT_PAID');
+    }
+
+    const tx = {
+      id: `mp-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      shopId: db.getShop().id,
+      orderId: order.id,
+      leadId: order.leadId,
+      mpesaReceipt: reference,
+      phone: payment.payerPhone || order.customerPhone,
+      amountKes,
+      purpose,
+      status: 'completed' as const,
+      createdAt: nowIso,
+    };
+    db.getRawState().mpesaTransactions.unshift(tx);
+
+    res.locals.skipFullSqlPersist = true;
+    await Promise.all([upsertSingleOrderSql(order), insertMpesaTxSql(tx), insertOrderPaymentSql(payment)]);
+    res.status(201).json({
+      ok: true,
+      payment,
+      order,
+      payments,
+      summary: summarizeOrderPayments(payments, order),
+      dispatchGuard: getDispatchGuardStatus(order),
+    });
+  });
+
+  app.patch('/api/orders/:id/lifecycle', requireStaffRole(['owner', 'rep', 'staff']), async (req: AuthenticatedRequest, res) => {
+    const order = db.getOrderById(req.params.id);
+    if (!order) return res.status(404).json({ error: 'Order not found.' });
+    const parsed = orderLifecyclePatchSchema.safeParse(req.body ?? {});
+    if (!parsed.success) {
+      return res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid lifecycle update.' });
+    }
+    const body = parsed.data;
+
+    if (body.lifecycleStage === 'DISPATCHED') {
+      const guard = getDispatchGuardStatus(order);
+      if (!guard.allowed) {
+        return res.status(409).json({ error: guard.reason, code: 'DISPATCH_LOCKED' });
+      }
+    }
+
+    if (body.fulfillmentType) {
+      order.fulfillmentType = body.fulfillmentType;
+    }
+    let stockSettlement = null;
+    if (body.lifecycleStage) {
+      order.lifecycleStage = body.lifecycleStage;
+      order.status = toLegacyOrderStatus(body.lifecycleStage);
+      if (['AT_FUNDI', 'QC_CHECK', 'READY_FOR_BALANCE', 'DISPATCHED', 'COMPLETED'].includes(body.lifecycleStage)) {
+        stockSettlement = await settleOrderStockDeductionAtomic(
+          order.id,
+          req.staffUser?.fullName || req.staffUser?.email || 'Production Floor',
+          db
+        );
+      }
+    }
+    if (typeof body.qcReworkFlag === 'boolean') {
+      order.qcReworkFlag = body.qcReworkFlag;
+    }
+    if (typeof body.qcReworkNote === 'string') {
+      order.qcReworkNote = body.qcReworkNote.slice(0, 400);
+    }
+    if (typeof body.externalFundiCost === 'number') {
+      order.externalFundiCost = Math.round(body.externalFundiCost);
+    }
+    if (body.fundiPaidFrom) {
+      order.fundiPaidFrom = body.fundiPaidFrom;
+    }
+
+    res.locals.skipFullSqlPersist = true;
+    await upsertSingleOrderSql(order);
+    res.json({ ok: true, order, stockSettlement, dispatchGuard: getDispatchGuardStatus(order) });
+  });
+
+  app.post('/api/orders/:id/approve-credit', requireStaffRole(['owner']), async (req: AuthenticatedRequest, res) => {
+    const order = db.getOrderById(req.params.id);
+    if (!order) return res.status(404).json({ error: 'Order not found.' });
+    const approved = req.body?.approved !== false;
+    order.creditApprovedByOwner = approved;
+    order.creditApprovedBy = approved ? (req.staffUser?.fullName || req.staffUser?.email || 'Owner') : undefined;
+    order.creditApprovedAt = approved ? new Date().toISOString() : undefined;
+    res.locals.skipFullSqlPersist = true;
+    await upsertSingleOrderSql(order);
+    res.json({ ok: true, order, dispatchGuard: getDispatchGuardStatus(order) });
+  });
+
+  app.post('/api/orders/:id/amend-spec', requireStaffRole(['owner', 'rep', 'staff']), async (req: AuthenticatedRequest, res) => {
+    const order = db.getOrderById(req.params.id);
+    if (!order) return res.status(404).json({ error: 'Order not found.' });
+    const parsed = specAmendmentSchema.safeParse(req.body ?? {});
+    if (!parsed.success) {
+      return res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid spec amendment.' });
+    }
+    const { summary, newTotalAgreedKes, previousFabricSku, newFabricSku, measuredSummary } = parsed.data;
+    const callerIsOwner = isOwnerRole(req.staffUser?.role);
+    if (typeof newTotalAgreedKes === 'number' && newTotalAgreedKes < order.totalAgreedKes && !callerIsOwner) {
+      return res.status(403).json({
+        error: 'Only the OWNER can approve an order amendment that lowers the agreed price.',
+        code: 'OWNER_REQUIRED',
+      });
+    }
+    const prevTotal = order.totalAgreedKes;
+    if (typeof newTotalAgreedKes === 'number') {
+      order.totalAgreedKes = Math.round(newTotalAgreedKes);
+    }
+    if (measuredSummary) {
+      order.measuredSummary = measuredSummary;
+    }
+    const nextVersion = (order.specVersion ?? 1) + 1;
+    order.specVersion = nextVersion;
+    const amendment = {
+      version: nextVersion,
+      changedBy: req.staffUser?.fullName || req.staffUser?.email || 'Team Member',
+      changedAt: new Date().toISOString(),
+      summary,
+      previousTotalKes: prevTotal,
+      newTotalKes: order.totalAgreedKes,
+      previousFabricSku,
+      newFabricSku,
+    };
+    order.specAmendments = [amendment, ...(order.specAmendments ?? [])];
+    res.locals.skipFullSqlPersist = true;
+    await upsertSingleOrderSql(order);
+    res.json({ ok: true, order, amendment });
+  });
+
+  app.post('/api/orders/:id/void', requireStaffRole(['owner']), async (req: AuthenticatedRequest, res) => {
+    const order = db.getOrderById(req.params.id);
+    if (!order) return res.status(404).json({ error: 'Order not found.' });
+    const reason = String(req.body?.reason ?? 'Voided by owner').trim().slice(0, 240);
+    order.status = 'cancelled';
+    const stockRelease = await releaseOrderStockReservationAtomic(
+      order.id,
+      req.staffUser?.fullName || req.staffUser?.email || 'Owner Void',
+      reason,
+      db
+    );
+    order.milestonePhotos.push({
+      stage: 'cancelled',
+      label: 'Order Voided',
+      url: 'svg://order-update',
+      timestamp: new Date().toISOString(),
+      note:
+        stockRelease.releasedMeters > 0
+          ? `${reason} · Released ${stockRelease.releasedMeters}m back to free stock.`
+          : reason,
+    });
+    res.locals.skipFullSqlPersist = true;
+    await upsertSingleOrderSql(order);
+    res.json({ ok: true, order, stockRelease });
+  });
+
+  app.get('/api/orders/:id/spec-sheet', requireStaffRole(['owner', 'rep', 'staff']), (req, res) => {
+    const order = db.getOrderById(req.params.id);
+    if (!order) return res.status(404).json({ error: 'Order not found.' });
+    const items = db.listOrderItems().filter((oi) => oi.orderId === order.id);
+    const fabricsById = Object.fromEntries(db.listFabrics(true).map((f) => [f.id, f]));
+    const specText = formatExternalFundiSpecSheet(order, items, fabricsById);
+    res.json({ ok: true, orderCode: order.orderCode, specText });
+  });
+
+  app.post('/api/orders/:id/mark-paid', requireStaffRole(['owner']), async (req: AuthenticatedRequest, res) => {
+    const order = db.getOrderById(req.params.id);
+    if (!order) return res.status(404).json({ error: 'Order not found.' });
+    const parsed = markPaidSchema.safeParse(req.body ?? {});
+    if (!parsed.success) {
+      return res.status(400).json({ error: parsed.error.issues[0]?.message || 'Enter a valid KES payment amount.' });
+    }
+    const amountKes = Math.round(parsed.data.amountKes);
+    const method: 'mpesa' | 'cash' | 'rtgs' = parsed.data.method ?? 'mpesa';
+    const receiptRef = (parsed.data.receiptRef ?? '').toUpperCase();
+    const nowIso = new Date().toISOString();
 
     order.depositPaidKes = Math.min(order.totalAgreedKes, order.depositPaidKes + amountKes);
-    if (method === 'mpesa' || method === 'cash' || method === 'rtgs') {
-      order.paymentMethod = method;
+    order.paymentMethod = method;
+    if (!order.closedById && req.staffUser?.fullName) {
+      order.closedById = req.staffUser.fullName;
     }
 
     const rawState = db.getRawState();
@@ -879,9 +1606,26 @@ export function createApp() {
       amountKes,
       purpose: order.orderType === 'wholesale' ? ('b2b_invoice' as const) : ('deposit' as const),
       status: 'completed' as const,
-      createdAt: new Date().toISOString(),
+      createdAt: nowIso,
     };
     rawState.mpesaTransactions.unshift(tx);
+
+    const payment = db.addOrderPayment({
+      id: `op-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      orderId: order.id,
+      amountKes,
+      method: method === 'cash' ? 'CASH_DRAWER' : method === 'rtgs' ? 'RTGS' : 'MPESA',
+      purpose: tx.purpose,
+      reference: tx.mpesaReceipt,
+      payerPhone: order.customerPhone,
+      recordedBy: req.staffUser?.fullName || 'Owner',
+      createdAt: nowIso,
+    });
+
+    if (order.depositPaidKes > 0 && resolveOrderLifecycleStage(order) === 'QUOTED') {
+      order.lifecycleStage = 'DEPOSIT_PAID';
+      order.status = toLegacyOrderStatus('DEPOSIT_PAID');
+    }
 
     order.milestonePhotos.push({
       stage: order.status,
@@ -891,57 +1635,73 @@ export function createApp() {
       note: `Recorded KES ${amountKes.toLocaleString()} via ${method.toUpperCase()}${receiptRef ? ` (Ref: ${receiptRef})` : ''}.`,
     });
 
-    res.json({ ok: true, order, transaction: tx });
+    res.locals.skipFullSqlPersist = true;
+    await Promise.all([upsertSingleOrderSql(order), insertMpesaTxSql(tx), insertOrderPaymentSql(payment)]);
+    res.json({ ok: true, order, transaction: tx, payment });
   });
 
-  app.post('/api/orders/manual-convert', requireStaffRole(['owner']), (req, res) => {
-    const body = req.body ?? {};
-    const depositPaidKes = Math.round(Number(body.depositPaidKes ?? 0));
-    if (!Number.isFinite(depositPaidKes) || depositPaidKes < 0) {
-      return res.status(400).json({ error: 'Enter a valid deposit amount (0 or higher).' });
+  app.post('/api/orders/manual-convert', requireStaffRole(['owner']), async (req, res) => {
+    const parsed = manualConvertSchema.safeParse(req.body ?? {});
+    if (!parsed.success) {
+      return res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid conversion request.' });
     }
+    const body = parsed.data;
+    const depositPaidKes = Math.round(body.depositPaidKes);
     const totalAgreedKes =
       body.totalAgreedKes !== undefined && body.totalAgreedKes !== ''
-        ? Math.round(Number(body.totalAgreedKes))
+        ? Math.round(body.totalAgreedKes)
         : undefined;
-    if (totalAgreedKes !== undefined && (!Number.isFinite(totalAgreedKes) || totalAgreedKes <= 0)) {
-      return res.status(400).json({ error: 'Enter a valid total order amount.' });
-    }
     const result = convertLeadToOrder(
       {
-        leadId: typeof body.leadId === 'string' ? body.leadId : undefined,
-        leadCode: typeof body.leadCode === 'string' ? body.leadCode : undefined,
+        leadId: body.leadId,
+        leadCode: body.leadCode,
         depositPaidKes,
         totalAgreedKes,
         paymentMethod: body.paymentMethod,
-        receiptRef: typeof body.receiptRef === 'string' ? body.receiptRef : undefined,
+        receiptRef: body.receiptRef,
       },
       db
     );
     if (!result.ok) {
       return res.status(404).json({ error: result.error });
     }
-    res.status(201).json(result);
+    res.locals.skipFullSqlPersist = true;
+    const convertedLead = result.order.leadId ? db.getLeadById(result.order.leadId) : undefined;
+    const stockReservation = convertedLead
+      ? await reserveStockForConvertedOrder(result.order, convertedLead, 'Manual Conversion', db)
+      : { reserved: [], shortages: [] };
+    await Promise.all([
+      upsertSingleOrderSql(result.order),
+      convertedLead ? upsertSingleLeadSql(convertedLead) : Promise.resolve(),
+      result.transaction ? insertMpesaTxSql(result.transaction) : Promise.resolve(),
+    ]);
+    res.status(201).json({ ...result, stockReservation });
   });
 
-  app.patch('/api/orders/:id/details', requireStaffRole(['owner']), (req, res) => {
+  app.patch('/api/orders/:id/details', requireStaffRole(['owner']), async (req, res) => {
     const order = db.getOrderById(req.params.id);
     if (!order) return res.status(404).json({ error: 'Order not found.' });
-    const body = req.body ?? {};
-    const allowedStatuses = new Set([
-      'visit_booked',
-      'measured',
-      'cutting',
-      'tailoring',
-      'qc_ready',
-      'dispatched',
-      'installed',
-      'cancelled',
-    ]);
+    const parsed = orderDetailsSchema.safeParse(req.body ?? {});
+    if (!parsed.success) {
+      return res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid order details.' });
+    }
+    const body = parsed.data;
 
     const prevStatus = order.status;
-    if (typeof body.status === 'string' && allowedStatuses.has(body.status)) {
-      order.status = body.status as typeof order.status;
+    if (body.status === 'dispatched') {
+      const guard = getDispatchGuardStatus(order);
+      if (!guard.allowed) {
+        return res.status(409).json({ error: guard.reason, code: 'DISPATCH_LOCKED' });
+      }
+    }
+    if (body.status) {
+      order.status = body.status;
+      order.lifecycleStage = toLifecycleStage(body.status);
+      if (['cutting', 'tailoring', 'qc_ready', 'dispatched', 'installed'].includes(body.status)) {
+        await settleOrderStockDeductionAtomic(order.id, 'Order Progress Update', db);
+      } else if (body.status === 'cancelled') {
+        await releaseOrderStockReservationAtomic(order.id, 'Order Cancel', 'Order cancelled via details update', db);
+      }
     }
     if (typeof body.measuredSummary === 'string') {
       order.measuredSummary = body.measuredSummary.trim().slice(0, 600);
@@ -969,13 +1729,13 @@ export function createApp() {
     }
     if (order.status !== prevStatus || attachedPhotoUrl || notes.length > 0) {
       const stageLabels: Record<string, string> = {
-        visit_booked: 'Booked',
+        visit_booked: 'Visit Booked',
         measured: 'Measured',
         cutting: 'Cutting',
-        tailoring: 'Sewing',
+        tailoring: 'Tailoring',
         qc_ready: 'Ready for Installation',
-        dispatched: 'Out for Delivery',
-        installed: 'Delivered & Installed',
+        dispatched: 'Dispatched',
+        installed: 'Installed',
         cancelled: 'Cancelled',
       };
       order.milestonePhotos.push({
@@ -989,6 +1749,8 @@ export function createApp() {
       });
     }
 
+    res.locals.skipFullSqlPersist = true;
+    await upsertSingleOrderSql(order);
     res.json({ ok: true, order });
   });
 
@@ -1187,8 +1949,8 @@ export function createApp() {
     }
   });
 
-  // --- Protected WhatsApp Admin Simulator Routes ---
-  app.post('/api/whatsapp/ingest', requireStaffRole(['owner', 'staff']), async (req, res) => {
+  // --- Protected WhatsApp Admin Simulator Routes (Owner Only) ---
+  app.post('/api/whatsapp/ingest', requireStaffRole(['owner']), async (req, res) => {
     try {
       const { transcript, simulateFault, images } = req.body ?? {};
       if (!transcript || typeof transcript !== 'string') {
@@ -1206,16 +1968,18 @@ export function createApp() {
     }
   });
 
-  app.post('/api/whatsapp/admin-command', requireStaffRole(['owner', 'staff']), async (req, res) => {
+  app.post('/api/whatsapp/admin-command', requireStaffRole(['owner']), async (req, res) => {
     try {
-      const { senderPhone, text, images, simulateFault, pendingDraftText } = req.body ?? {};
-      if (!text || typeof text !== 'string') {
-        return res.status(400).json({ error: 'text string is required' });
+      const { senderPhone, text, interactiveReplyId, images, simulateFault, pendingDraftText } = req.body ?? {};
+      const hasImages = Array.isArray(images) && images.length > 0;
+      if ((typeof text !== 'string' || !text.trim()) && !hasImages && typeof interactiveReplyId !== 'string') {
+        return res.status(400).json({ error: 'text string or images array is required' });
       }
       const reply = await handleWhatsAppAdminMessage(
         {
           senderPhone,
-          text,
+          text: typeof text === 'string' ? text : '',
+          interactiveReplyId: typeof interactiveReplyId === 'string' ? interactiveReplyId : undefined,
           images: Array.isArray(images) ? images : undefined,
           simulateFault: simulateFault ?? 'none',
           pendingDraftText: typeof pendingDraftText === 'string' ? pendingDraftText : undefined,
@@ -1232,6 +1996,72 @@ export function createApp() {
     }
   });
 
+  const recentWebhookEvents: WebhookEventRecord[] = [];
+  const trimWebhookEvents = (events: WebhookEventRecord[]): WebhookEventRecord[] => {
+    const actionable: WebhookEventRecord[] = [];
+    const routineStatuses: WebhookEventRecord[] = [];
+    for (const ev of events) {
+      const isRoutineStatus = ev.type === 'status' && ev.ok;
+      if (isRoutineStatus) {
+        if (routineStatuses.length < 15) routineStatuses.push(ev);
+      } else {
+        if (actionable.length < 45) actionable.push(ev);
+      }
+    }
+    return [...actionable, ...routineStatuses].sort((a, b) => b.at.localeCompare(a.at)).slice(0, 60);
+  };
+  const mergeWebhookEvents = (local: WebhookEventRecord[], persisted: WebhookEventRecord[]): WebhookEventRecord[] => {
+    const byId = new Map<string, WebhookEventRecord>();
+    for (const ev of [...persisted, ...local]) {
+      const key = ev.id || `${ev.at}:${ev.type}:${ev.msgIdLast8 ?? ''}:${ev.reason ?? ''}`;
+      byId.set(key, ev);
+    }
+    return trimWebhookEvents(Array.from(byId.values()));
+  };
+  const recordWebhookEvent = (ev: Omit<WebhookEventRecord, 'id'>) => {
+    const full: WebhookEventRecord = {
+      id: `wh-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+      ...ev,
+    };
+    const next = trimWebhookEvents([full, ...recentWebhookEvents]);
+    recentWebhookEvents.length = 0;
+    recentWebhookEvents.push(...next);
+    if (isSqlConfigured() && !process.env.VITEST) {
+      void saveWebhookEventsSql(recentWebhookEvents);
+    }
+  };
+  const isAuthorizedWhatsAppPhone = (rawPhone: string): { normalizedFrom: string; authorized: boolean } => {
+    let normalizedFrom = rawPhone;
+    try {
+      normalizedFrom = normalizeEastAfricaPhone(rawPhone);
+    } catch {
+      normalizedFrom = rawPhone.replace(/[^\d]/g, '');
+    }
+    const senderUser = db.getUserByPhone(normalizedFrom);
+    const shopAdminPhones = db.getShop().adminWhatsappPhones ?? [];
+    const authorized =
+      Boolean(senderUser && (senderUser.role === 'owner' || senderUser.role === 'salesman')) ||
+      isEnvAllowlistedAdminPhone(normalizedFrom) ||
+      shopAdminPhones.includes(normalizedFrom);
+    return { normalizedFrom, authorized };
+  };
+  const buildMetaMediaFailureReply = (errorCode?: string | number, details?: string) => {
+    const codeLabel = errorCode !== undefined ? `code ${errorCode}` : 'Meta media download error';
+    const detailLine = details ? `\n_Meta detail: ${details.slice(0, 140)}_` : '';
+    return [
+      `⚠️ WhatsApp couldn't process that photo on Meta's side (${codeLabel}).${detailLine}`,
+      `This often happens with *forwarded* images. Please *save the photo to your gallery and send it as a fresh photo* (not forwarded), or send it as a *Document*, with the curtain details in the caption.`,
+      `_You can also upload the photo directly in Admin → Curtains._`,
+    ].join('\n');
+  };
+  const isMediaDownloadError = (errInfo: { code?: unknown; title?: unknown; message?: unknown; error_data?: { details?: unknown } } | undefined) => {
+    if (!errInfo) return false;
+    const code = Number(errInfo.code);
+    if (code === 131052 || code === 131053) return true;
+    const hay = `${String(errInfo.title || '')} ${String(errInfo.message || '')} ${String(errInfo.error_data?.details || '')}`;
+    return /media\s+download\s+error|unable\s+to\s+download|failed\s+to\s+download.*media/i.test(hay);
+  };
+
   // --- Meta WhatsApp Cloud API Webhook (Hardened) ---
   app.get('/api/whatsapp/webhook', (req, res) => {
     const mode = req.query['hub.mode'];
@@ -1240,13 +2070,16 @@ export function createApp() {
     const configured = process.env.WHATSAPP_VERIFY_TOKEN?.trim();
 
     if (!configured && process.env.NODE_ENV === 'production') {
+      recordWebhookEvent({ at: new Date().toISOString(), type: 'verify', ok: false, reason: 'WHATSAPP_VERIFY_TOKEN missing' });
       return res.status(503).json({ error: 'WHATSAPP_VERIFY_TOKEN is not configured in production.' });
     }
     const expectedToken = configured || 'alnoor-wa-verify-2026';
 
     if (mode === 'subscribe' && token === expectedToken) {
+      recordWebhookEvent({ at: new Date().toISOString(), type: 'verify', ok: true, reason: 'Webhook verified' });
       return res.status(200).send(String(challenge ?? ''));
     }
+    recordWebhookEvent({ at: new Date().toISOString(), type: 'verify', ok: false, reason: 'Verify token mismatch' });
     return res.status(403).json({ error: 'Invalid WhatsApp webhook verify token' });
   });
 
@@ -1256,6 +2089,12 @@ export function createApp() {
       req.headers['x-hub-signature-256'] as string | undefined
     );
     if (!sigCheck.ok) {
+      recordWebhookEvent({
+        at: new Date().toISOString(),
+        type: 'rejected',
+        ok: false,
+        reason: sigCheck.reason || 'Unauthorized webhook signature',
+      });
       return res.status(401).json({ error: sigCheck.reason || 'Unauthorized webhook signature' });
     }
 
@@ -1263,21 +2102,47 @@ export function createApp() {
       const entries = Array.isArray(req.body?.entry) ? req.body.entry : [];
       const results = [];
       const rawState = db.getRawState();
+      let sawAnyItem = false;
 
       for (const entry of entries) {
         const changes = Array.isArray(entry?.changes) ? entry.changes : [];
         for (const change of changes) {
           const messages = Array.isArray(change?.value?.messages) ? change.value.messages : [];
           for (const msg of messages) {
+            sawAnyItem = true;
             const msgId = String(msg?.id || '');
+            const msgIdLast8 = msgId ? msgId.slice(-8) : undefined;
+            const msgType = String(msg?.type || 'unknown');
+            const from = String(msg?.from || '');
+            const { normalizedFrom, authorized: senderAuthorized } = isAuthorizedWhatsAppPhone(from);
+            const senderLast4 = normalizedFrom ? normalizedFrom.slice(-4) : undefined;
+
             if (msgId) {
               if (rawState.webhookIdempotency.has(`wa:${msgId}`)) {
+                recordWebhookEvent({
+                  at: new Date().toISOString(),
+                  type: 'deduplicated',
+                  ok: true,
+                  msgType,
+                  msgIdLast8,
+                  senderLast4,
+                  reason: 'Duplicate wamid replay skipped',
+                });
                 results.push({ msgId, deduplicated: true });
                 continue;
               }
               if (isSqlConfigured() && !process.env.VITEST) {
                 const claimed = await claimWebhookIdempotencyKey(`wa:${msgId}`);
                 if (!claimed) {
+                  recordWebhookEvent({
+                    at: new Date().toISOString(),
+                    type: 'deduplicated',
+                    ok: true,
+                    msgType,
+                    msgIdLast8,
+                    senderLast4,
+                    reason: 'Duplicate wamid replay skipped (SQL)',
+                  });
                   results.push({ msgId, deduplicated: true });
                   continue;
                 }
@@ -1285,35 +2150,97 @@ export function createApp() {
               rawState.webhookIdempotency.set(`wa:${msgId}`, new Date().toISOString());
             }
 
-            const from = String(msg?.from || '');
-            const textBody = String(msg?.text?.body || msg?.image?.caption || '').trim();
-            const imageId = msg?.image?.id ? String(msg.image.id) : '';
-            const directImageUrl = msg?.image?.url ? String(msg.image.url) : '';
-
-            if (!from || (!textBody && !imageId && !directImageUrl)) {
+            // Handle inbound message-level errors reported by Meta (e.g. unsupported/forwarded media code 131052)
+            const msgErrors = Array.isArray(msg?.errors) ? msg.errors : [];
+            if (msgErrors.length > 0 && !msg?.image?.id && !msg?.image?.url && !msg?.text?.body) {
+              const errInfo = msgErrors[0] as {
+                code?: string | number;
+                title?: string;
+                message?: string;
+                error_data?: { details?: string };
+              };
+              const errorCode = errInfo?.code;
+              const errorTitle = String(errInfo?.title || errInfo?.message || 'Inbound message error');
+              const errorDetails = errInfo?.error_data?.details ? String(errInfo.error_data.details) : undefined;
+              logError('whatsapp_inbound_msg_error', new Error(errorTitle), {
+                code: errorCode,
+                details: errorDetails,
+                msgType,
+                fromLast4: senderLast4,
+              });
+              let outbound: { ok: boolean; provider?: string; externalMessageId?: string; error?: string } = {
+                ok: true,
+                provider: 'sandbox_outbox',
+              };
+              if (senderAuthorized && isMediaDownloadError(errInfo)) {
+                const recoveryText = buildMetaMediaFailureReply(errorCode, errorDetails);
+                db.pushOutboxMessage(from, recoveryText, 'whatsapp');
+                if (isMetaWhatsAppConfigured()) {
+                  outbound = await sendWhatsAppMessageLive({ toPhone: from, text: recoveryText });
+                }
+                results.push({ msgId, commandType: 'META_MEDIA_ERROR', authorized: true, errorCode, outbound });
+              }
+              recordWebhookEvent({
+                at: new Date().toISOString(),
+                type: 'error',
+                ok: false,
+                msgType,
+                msgIdLast8,
+                senderLast4,
+                authorized: senderAuthorized,
+                commandType: isMediaDownloadError(errInfo) ? 'META_MEDIA_ERROR' : 'INBOUND_ERROR',
+                errorCode,
+                errorDetails,
+                reason: errorTitle,
+                outboundOk: senderAuthorized && isMediaDownloadError(errInfo) ? outbound.ok : undefined,
+                outboundError: outbound.error,
+              });
               continue;
             }
 
-            // Check sender authorization before downloading any external media bytes
-            let normalizedFrom = from;
-            try {
-              normalizedFrom = normalizeEastAfricaPhone(from);
-            } catch {
-              normalizedFrom = from.replace(/[^\d]/g, '');
+            const docMime = String(msg?.document?.mime_type || '');
+            const docIsImage = Boolean(msg?.document?.id && /^image\//i.test(docMime));
+            const interactiveReply = msg?.interactive?.button_reply ?? msg?.interactive?.list_reply ?? null;
+            const interactiveReplyId = interactiveReply?.id ? String(interactiveReply.id).trim().slice(0, 200) : undefined;
+            const interactiveTitle = interactiveReply?.title ? String(interactiveReply.title).trim().slice(0, 200) : '';
+            const textBody = String(
+              msg?.text?.body || msg?.image?.caption || msg?.document?.caption || interactiveTitle || ''
+            ).trim();
+            const imageId = msg?.image?.id
+              ? String(msg.image.id)
+              : docIsImage
+                ? String(msg.document.id)
+                : '';
+            const directImageUrl = msg?.image?.url ? String(msg.image.url) : '';
+            const hasImage = Boolean(imageId || directImageUrl);
+
+            if (!from || (!textBody && !interactiveReplyId && !hasImage)) {
+              recordWebhookEvent({
+                at: new Date().toISOString(),
+                type: 'ignored',
+                ok: false,
+                msgType,
+                msgIdLast8,
+                senderLast4,
+                authorized: senderAuthorized,
+                reason: `Ignored empty or unsupported message type (${msgType})`,
+              });
+              continue;
             }
-            const senderUser = db.getUserByPhone(normalizedFrom);
-            const shopAdminPhones = db.getShop().adminWhatsappPhones ?? [];
-            const senderAuthorized =
-              Boolean(senderUser && (senderUser.role === 'owner' || senderUser.role === 'salesman')) ||
-              isEnvAllowlistedAdminPhone(normalizedFrom) ||
-              shopAdminPhones.includes(normalizedFrom);
 
             const attachedImages: Array<{ name: string; dataUrl: string }> = [];
-            if (senderAuthorized && (imageId || directImageUrl)) {
+            let mediaDownloadError: string | undefined;
+            let cloudinaryOk: boolean | undefined;
+            let cloudinaryError: string | undefined;
+
+            if (senderAuthorized && hasImage) {
               if (directImageUrl) {
                 const urlCheck = validateSafeHttpsImageUrl(directImageUrl);
                 if (urlCheck.ok && urlCheck.url) {
                   attachedImages.push({ name: `${imageId || 'wa-photo'}.jpg`, dataUrl: urlCheck.url });
+                } else {
+                  mediaDownloadError = urlCheck.error || 'Unsafe or invalid image URL.';
+                  logError('whatsapp_media_url_blocked', new Error(mediaDownloadError), { msgId, to: senderLast4 });
                 }
               } else if (imageId && isMetaWhatsAppConfigured()) {
                 const downloaded = await downloadWhatsAppMediaAsDataUrl(imageId);
@@ -1326,82 +2253,628 @@ export function createApp() {
                       publicIdHint: `wa-${imageId}`,
                     });
                     if (uploaded.ok) {
+                      cloudinaryOk = true;
                       finalImageUrl = uploaded.optimizedUrl;
+                    } else {
+                      cloudinaryOk = false;
+                      cloudinaryError = uploaded.error;
+                      logError('whatsapp_cloudinary_upload_failed', new Error(uploaded.error), { msgId });
                     }
                   }
                   attachedImages.push({ name: `${imageId}.jpg`, dataUrl: finalImageUrl });
+                } else {
+                  mediaDownloadError = downloaded.error;
+                  logError('whatsapp_media_download_failed', new Error(downloaded.error), {
+                    msgId,
+                    imageId: imageId.slice(-8),
+                    fromLast4: senderLast4,
+                  });
+                }
+              } else if (imageId) {
+                mediaDownloadError = 'WhatsApp credentials are not configured to download media.';
+              }
+            } else if (!senderAuthorized && hasImage && !textBody && !interactiveReplyId) {
+              recordWebhookEvent({
+                at: new Date().toISOString(),
+                type: 'message',
+                ok: false,
+                msgType,
+                hasImage: true,
+                msgIdLast8,
+                authorized: false,
+                senderLast4,
+                reason: 'Unauthorized captionless image ignored',
+              });
+              continue;
+            }
+
+            const hasInboundInput = Boolean(textBody || interactiveReplyId || attachedImages.length > 0);
+            if (!hasInboundInput && senderAuthorized && hasImage) {
+              const fallbackText = [
+                `⚠️ I received your photo, but couldn't download it from WhatsApp${mediaDownloadError ? ` (${mediaDownloadError})` : ''}.`,
+                `Please resend the photo *with the curtain details in the caption* (e.g. _"Seashell embossed, cream, 1950/m, 10 rolls"_), or reply with the details as text.`,
+              ].join('\n');
+              db.pushOutboxMessage(from, fallbackText, 'whatsapp');
+              let outbound: { ok: boolean; provider?: string; externalMessageId?: string; error?: string } = {
+                ok: true,
+                provider: 'sandbox_outbox',
+              };
+              if (isMetaWhatsAppConfigured()) {
+                outbound = await sendWhatsAppMessageLive({ toPhone: from, text: fallbackText });
+              }
+              recordWebhookEvent({
+                at: new Date().toISOString(),
+                type: 'message',
+                ok: false,
+                msgType,
+                hasImage: true,
+                msgIdLast8,
+                senderLast4,
+                commandType: 'MEDIA_DOWNLOAD_FAILED',
+                authorized: true,
+                mediaDownloadError,
+                reason: mediaDownloadError || 'Media download failed',
+                outboundOk: outbound.ok,
+                outboundError: outbound.error,
+              });
+              results.push({ msgId, commandType: 'MEDIA_DOWNLOAD_FAILED', authorized: true, error: mediaDownloadError, outbound });
+              continue;
+            }
+
+            const effectiveText = textBody || interactiveReplyId || '';
+            if (hasInboundInput) {
+              let reply: Awaited<ReturnType<typeof handleWhatsAppAdminMessage>>;
+              try {
+                reply = await handleWhatsAppAdminMessage(
+                  {
+                    senderPhone: from,
+                    text: effectiveText,
+                    interactiveReplyId,
+                    images: attachedImages,
+                  },
+                  db
+                );
+              } catch (handlerErr) {
+                logError('whatsapp_admin_handler_error', handlerErr, { msgId, fromLast4: senderLast4 });
+                reply = {
+                  authorized: true,
+                  commandType: 'HELP',
+                  intentStage: 'deterministic_regex_fallback',
+                  intentConfidence: 0,
+                  awaitingFollowUp: false,
+                  replyText: '⚠️ Sorry, something went wrong while processing that message. Please resend your curtain details or type *cancel* to restart.',
+                };
+              }
+              db.pushOutboxMessage(from, reply.replyText, 'whatsapp');
+              if (reply.commandType === 'REPORT_SCHEDULE') {
+                await persistFullStateToSql(db).catch((err) => logError('persist_wa_report_schedule_error', err));
+              }
+              let outbound: { ok: boolean; provider?: string; externalMessageId?: string; error?: string } = {
+                ok: true,
+                provider: 'sandbox_outbox',
+              };
+              if (isMetaWhatsAppConfigured()) {
+                outbound = await sendWhatsAppMessageLive({
+                  toPhone: from,
+                  text: reply.replyText,
+                  interactive: reply.interactive,
+                });
+                // Fallback to plain text if Meta rejects the interactive payload so the admin always receives a reply
+                if (!outbound.ok && reply.interactive) {
+                  outbound = await sendWhatsAppMessageLive({
+                    toPhone: from,
+                    text: reply.replyText,
+                  });
+                }
+                if (!outbound.ok) {
+                  logError('whatsapp_outbound_failed', new Error(outbound.error || 'Unknown Meta send error'), {
+                    to: from.slice(-4),
+                    msgId,
+                  });
+                }
+              }
+              results.push({
+                msgId,
+                commandType: reply.commandType,
+                authorized: reply.authorized,
+                outbound: {
+                  ok: outbound.ok,
+                  provider: outbound.provider,
+                  externalMessageId: outbound.externalMessageId,
+                  error: outbound.error,
+                },
+              });
+              recordWebhookEvent({
+                at: new Date().toISOString(),
+                type: 'message',
+                ok: outbound.ok && !mediaDownloadError,
+                msgType,
+                hasImage,
+                msgIdLast8,
+                senderLast4,
+                commandType: reply.commandType,
+                authorized: reply.authorized,
+                mediaDownloadError,
+                cloudinaryOk,
+                cloudinaryError,
+                outboundOk: outbound.ok,
+                outboundError: outbound.error,
+                reason: mediaDownloadError ? `Photo fallback: ${mediaDownloadError}` : undefined,
+              });
+            }
+          }
+
+          const statuses = Array.isArray(change?.value?.statuses) ? change.value.statuses : [];
+          for (const st of statuses) {
+            sawAnyItem = true;
+            const statusName = String(st?.status || '');
+            const statusId = String(st?.id || '');
+            const recipientRaw = String(st?.recipient_id || '');
+            const { normalizedFrom: recipientNorm, authorized: recipientAuthorized } = isAuthorizedWhatsAppPhone(recipientRaw);
+            const errInfo = Array.isArray(st?.errors)
+              ? (st.errors[0] as {
+                  code?: string | number;
+                  title?: string;
+                  message?: string;
+                  error_data?: { details?: string };
+                })
+              : undefined;
+            const errorCode = errInfo?.code;
+            const errorTitle = String(errInfo?.title || errInfo?.message || '');
+            const errorDetails = errInfo?.error_data?.details ? String(errInfo.error_data.details) : undefined;
+            let recoveryOutbound: { ok: boolean; provider?: string; externalMessageId?: string; error?: string } | undefined;
+
+            if (statusName === 'failed') {
+              logError(
+                'whatsapp_delivery_status_failed',
+                new Error(errorTitle || 'Meta delivery failed'),
+                { code: errorCode, details: errorDetails, recipientLast4: recipientNorm.slice(-4) }
+              );
+
+              // Meta fires error 131052 as a failed status webhook when it fails to ingest a user's forwarded photo
+              if (recipientAuthorized && isMediaDownloadError(errInfo)) {
+                const recoveryKey = `wa_131052:${statusId || `${recipientNorm}:${errorCode}`}`;
+                let alreadyReplied = rawState.webhookIdempotency.has(recoveryKey);
+                if (!alreadyReplied && isSqlConfigured() && !process.env.VITEST) {
+                  alreadyReplied = !(await claimWebhookIdempotencyKey(recoveryKey));
+                }
+                if (!alreadyReplied) {
+                  rawState.webhookIdempotency.set(recoveryKey, new Date().toISOString());
+                  const recoveryText = buildMetaMediaFailureReply(errorCode, errorDetails);
+                  db.pushOutboxMessage(recipientRaw, recoveryText, 'whatsapp');
+                  recoveryOutbound = isMetaWhatsAppConfigured()
+                    ? await sendWhatsAppMessageLive({ toPhone: recipientRaw, text: recoveryText })
+                    : { ok: true, provider: 'sandbox_outbox' };
+                  results.push({
+                    statusId,
+                    commandType: 'META_MEDIA_ERROR_131052',
+                    authorized: true,
+                    outbound: recoveryOutbound,
+                  });
                 }
               }
             }
 
-            const effectiveText = textBody || (attachedImages.length > 0 ? 'New curtain stock photo' : '');
-            if (effectiveText) {
-              const reply = await handleWhatsAppAdminMessage(
-                {
-                  senderPhone: from,
-                  text: effectiveText,
-                  images: attachedImages,
-                },
-                db
-              );
-              db.pushOutboxMessage(from, reply.replyText, 'whatsapp');
-              if (isMetaWhatsAppConfigured()) {
-                await sendWhatsAppMessageLive({ toPhone: from, text: reply.replyText });
-              }
-              results.push({ msgId, commandType: reply.commandType, authorized: reply.authorized });
-            }
+            recordWebhookEvent({
+              at: new Date().toISOString(),
+              type: 'status',
+              ok: statusName !== 'failed',
+              msgIdLast8: statusId ? statusId.slice(-8) : undefined,
+              senderLast4: recipientNorm.slice(-4),
+              authorized: statusName === 'failed' ? recipientAuthorized : undefined,
+              errorCode,
+              errorDetails,
+              reason: statusName
+                ? `Meta status: ${statusName}${errorTitle ? ` (${errorTitle})` : ''}`
+                : undefined,
+              outboundOk: recoveryOutbound?.ok,
+              outboundError: recoveryOutbound?.error,
+              commandType: recoveryOutbound ? 'META_MEDIA_ERROR_RECOVERY' : undefined,
+            });
           }
         }
+      }
+
+      if (!sawAnyItem) {
+        recordWebhookEvent({
+          at: new Date().toISOString(),
+          type: 'ignored',
+          ok: true,
+          reason: `Webhook received with no messages/statuses (${entries.length} entr${entries.length === 1 ? 'y' : 'ies'})`,
+        });
       }
 
       res.status(200).json({ ok: true, processed: results });
     } catch (err) {
       logError('whatsapp_webhook_error', err);
+      recordWebhookEvent({
+        at: new Date().toISOString(),
+        type: 'error',
+        ok: false,
+        reason: (err as Error)?.message || 'Webhook processing failed',
+      });
       res.status(500).json({ error: 'Webhook processing failed.' });
     }
   });
 
-  // --- Protected Admin Overview, Settings, Staff Access, QA, Telemetry & Backup Export ---
-  app.get('/api/admin/overview', requireStaffRole(['owner']), (_req, res) => {
-    const shop = db.getShop();
-    const txs = db.listMpesaTransactions();
-    const todayMpesaKes = txs.filter((t) => t.status === 'completed').reduce((s, t) => s + t.amountKes, 0);
-    const leads = db.listLeads();
-    const orders = db.listOrders();
-    const openPipelineKes = leads
-      .filter((l) => l.status !== 'lost' && l.status !== 'converted' && l.status !== 'booked')
-      .reduce((s, l) => s + Math.round((l.estMinKes + l.estMaxKes) / 2), 0);
-    const unpaidOrderBalances = orders
-      .filter((o) => o.status !== 'cancelled')
-      .reduce((s, o) => s + Math.max(0, o.totalAgreedKes - o.depositPaidKes), 0);
-    const unansweredCount = leads.filter(
-      (l) => l.status === 'new' || l.status === 'needs_followup'
-    ).length;
-    const lowStockCount = db
-      .listRolls()
-      .filter((r) => r.status === 'low' || r.availableMeters - r.reservedMeters < 6.0).length;
+  app.get('/api/admin/whatsapp/diagnostics', requireStaffRole(['owner']), async (req, res) => {
+    const token = process.env.WHATSAPP_ACCESS_TOKEN?.trim();
+    const phoneNumberId = process.env.WHATSAPP_PHONE_NUMBER_ID?.trim();
+    let phoneStatus: Record<string, unknown> | null = null;
+    let phoneError: string | null = null;
+    let wabaId: string | null = null;
+    let subscribedApps: unknown[] | null = null;
+    let subscribedAppsError: string | null = null;
+
+    const [persistedEvents, savedWabaId] = await Promise.all([
+      loadWebhookEventsSql(),
+      loadWhatsappWabaIdSql(),
+    ]);
+    wabaId = savedWabaId;
+
+    const mergedEvents = mergeWebhookEvents(recentWebhookEvents, persistedEvents);
+    recentWebhookEvents.length = 0;
+    recentWebhookEvents.push(...mergedEvents);
+
+    if (token && phoneNumberId) {
+      try {
+        const r = await fetch(
+          `https://graph.facebook.com/v21.0/${encodeURIComponent(phoneNumberId)}?fields=id,display_phone_number,verified_name,quality_rating,status,webhook_configuration`,
+          { headers: { Authorization: `Bearer ${token}` }, signal: AbortSignal.timeout(8_000) }
+        );
+        const data = (await r.json()) as Record<string, unknown> & { error?: { message?: string } };
+        if (r.ok) phoneStatus = data;
+        else phoneError = data.error?.message || `HTTP ${r.status}`;
+      } catch (err) {
+        phoneError = (err as Error).message;
+      }
+    }
+
+    if (token && wabaId) {
+      try {
+        const sr = await fetch(`https://graph.facebook.com/v21.0/${encodeURIComponent(wabaId)}/subscribed_apps`, {
+          headers: { Authorization: `Bearer ${token}` },
+          signal: AbortSignal.timeout(8_000),
+        });
+        const sData = (await sr.json()) as { data?: unknown[]; error?: { message?: string } };
+        if (sr.ok) subscribedApps = Array.isArray(sData.data) ? sData.data : [];
+        else subscribedAppsError = sData.error?.message || `HTTP ${sr.status}`;
+      } catch (err) {
+        subscribedAppsError = (err as Error).message;
+      }
+    }
+
+    const host = req.get('host') || 'localhost:3000';
+    const proto = req.get('x-forwarded-proto')?.split(',')[0]?.trim() || req.protocol || 'https';
+    const shopAdminCount = (db.getShop().adminWhatsappPhones ?? []).length;
+    const envAdminCount = getAllowedAdminWhatsAppPhones().length;
+    const ownerUserPhones = db.listUsers().filter((u) => (u.role === 'owner' || u.role === 'salesman') && u.phone).length;
 
     res.json({
+      configured: isMetaWhatsAppConfigured(),
+      hasVerifyToken: Boolean(process.env.WHATSAPP_VERIFY_TOKEN?.trim()),
+      hasAppSecret: Boolean(process.env.META_APP_SECRET?.trim()),
+      cloudinaryConfigured: getCloudinaryStatus().configured,
+      postgresConfigured: isSqlConfigured(),
+      adminPhoneCount: shopAdminCount + envAdminCount + ownerUserPhones,
+      callbackUrlHint: `${proto}://${host}/api/whatsapp/webhook`,
+      phoneNumberId: phoneNumberId || null,
+      phoneStatus,
+      phoneError,
+      wabaId,
+      subscribedApps,
+      subscribedAppsError,
+      recentEvents: mergedEvents,
+    });
+  });
+
+  app.post('/api/admin/whatsapp/subscribe-waba', requireStaffRole(['owner']), async (req, res) => {
+    const token = process.env.WHATSAPP_ACCESS_TOKEN?.trim();
+    if (!token) {
+      return res.status(400).json({ error: 'WHATSAPP_ACCESS_TOKEN is not configured on this server.' });
+    }
+    const wabaId = String(req.body?.wabaId ?? '').trim().replace(/[^\d]/g, '');
+    if (!wabaId || wabaId.length < 8) {
+      return res.status(400).json({ error: 'Enter a valid numeric Messaging Account (WABA) ID.' });
+    }
+
+    try {
+      const subPost = await fetch(`https://graph.facebook.com/v21.0/${wabaId}/subscribed_apps`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${token}` },
+        signal: AbortSignal.timeout(8_000),
+      });
+      const subPostJson = (await subPost.json()) as { success?: boolean; error?: { message?: string; code?: number } };
+      if (!subPost.ok) {
+        return res.status(400).json({
+          ok: false,
+          error: subPostJson.error?.message || `Meta returned HTTP ${subPost.status}`,
+          code: subPostJson.error?.code,
+        });
+      }
+
+      await saveWhatsappWabaIdSql(wabaId);
+
+      const subGet = await fetch(`https://graph.facebook.com/v21.0/${wabaId}/subscribed_apps`, {
+        headers: { Authorization: `Bearer ${token}` },
+        signal: AbortSignal.timeout(8_000),
+      });
+      const subGetJson = (await subGet.json()) as { data?: unknown[] };
+
+      res.json({
+        ok: true,
+        wabaId,
+        subscribedApps: subGetJson.data ?? [],
+      });
+    } catch (err) {
+      res.status(502).json({ ok: false, error: (err as Error).message });
+    }
+  });
+
+  // --- Protected Admin Summary, Paginated Lists, Insights, Overview, Settings, Staff Access ---
+  const computeAdminSummaryPayload = () => {
+    const shop = db.getShop();
+    const leads = db.listLeads();
+    const orders = db.listOrders();
+    const allFabrics = db.listFabrics(true);
+    const metrics = computeMerchantMetrics({
+      txs: db.listMpesaTransactions(),
+      leads,
+      orders,
+      fabrics: allFabrics,
+      rolls: db.listRolls(),
+    });
+
+    return {
       shop: {
         id: shop.id,
         name: shop.name,
         mpesaShortcode: shop.mpesaShortcode,
         whatsappOfficialNumber: shop.whatsappOfficialNumber,
+        adminWhatsappPhones: shop.adminWhatsappPhones ?? [],
         visitFeeKes: shop.visitFeeKes,
         featureFlags: shop.featureFlags,
       },
       kpis: {
-        paidTodayKes: todayMpesaKes,
-        openQuotesKes: openPipelineKes + unpaidOrderBalances,
-        unansweredCount,
-        lowStockCount,
-        todayMpesaKes,
-        openPipelineKes,
-        slaBreachesCount: unansweredCount,
+        paidTodayEatKes: metrics.paidTodayEatKes,
+        paidTodayKes: metrics.paidTodayEatKes,
+        paidTodayTxCount: metrics.paidTodayTxCount,
+        paidThisMonthEatKes: metrics.paidThisMonthEatKes,
+        paidThisMonthTxCount: metrics.paidThisMonthTxCount,
+        displayMonth: metrics.eat.displayMonth,
+        totalCollectedKes: metrics.totalCollectedKes,
+        outstandingBalancesKes: metrics.outstandingBalancesKes,
+        ordersWithBalanceCount: metrics.ordersWithBalanceCount,
+        readyToCollectKes: metrics.readyToCollectKes,
+        readyToCollectCount: metrics.readyToCollectCount,
+        openPipelineKes: metrics.openQuotesValueKes,
+        openQuotesCount: metrics.openQuotesCount,
+        unansweredCount: metrics.unansweredCount,
+        lowStockCount: metrics.lowStockCount,
+        // Legacy aliases preserved for existing integrations
+        todayMpesaKes: metrics.totalCollectedKes,
+        openQuotesKes: metrics.openQuotesValueKes,
+        slaBreachesCount: metrics.unansweredCount,
       },
+      counts: {
+        quotesTotal: leads.length,
+        quotesNeedsReply: metrics.unansweredCount,
+        ordersTotal: orders.length,
+        fabricsTotal: allFabrics.length,
+        lowStockCount: metrics.lowStockCount,
+      },
+    };
+  };
+
+  app.get('/api/admin/summary', requireStaffRole(['owner']), (_req, res) => {
+    res.json(computeAdminSummaryPayload());
+  });
+
+  app.get('/api/admin/orders', requireStaffRole(['owner']), (req, res) => {
+    const page = Math.max(1, Number.parseInt(String(req.query.page ?? '1'), 10) || 1);
+    const limit = Math.max(1, Math.min(100, Number.parseInt(String(req.query.limit ?? '20'), 10) || 20));
+    const status = String(req.query.status ?? 'all').trim().toLowerCase();
+    const q = String(req.query.q ?? '').trim().toLowerCase();
+
+    let list = db.listOrders();
+    if (status && status !== 'all') {
+      const upperTarget = status.toUpperCase();
+      list = list.filter((o) => {
+        if (o.status.toLowerCase() === status) return true;
+        return resolveOrderLifecycleStage(o) === upperTarget;
+      });
+    }
+    if (q) {
+      list = list.filter(
+        (o) =>
+          o.orderCode.toLowerCase().includes(q) ||
+          o.customerName.toLowerCase().includes(q) ||
+          o.customerPhone.toLowerCase().includes(q) ||
+          o.estateOrTown.toLowerCase().includes(q)
+      );
+    }
+    const staffNamesById: Record<string, string> = {};
+    for (const u of db.listUsers()) {
+      staffNamesById[u.id] = u.fullName;
+    }
+    const total = list.length;
+    const totalPages = Math.max(1, Math.ceil(total / limit));
+    const offset = (page - 1) * limit;
+    res.json({
+      orders: list.slice(offset, offset + limit),
+      page,
+      limit,
+      total,
+      totalPages,
+      staffNamesById,
+    });
+  });
+
+  app.get('/api/admin/leads', requireStaffRole(['owner']), (req, res) => {
+    const page = Math.max(1, Number.parseInt(String(req.query.page ?? '1'), 10) || 1);
+    const limit = Math.max(1, Math.min(100, Number.parseInt(String(req.query.limit ?? '20'), 10) || 20));
+    const status = String(req.query.status ?? 'all').trim().toLowerCase();
+    const q = String(req.query.q ?? '').trim().toLowerCase();
+    const period = normalizeLeadPeriod(req.query.period);
+    const now = new Date();
+    const slaThresholdMinutes = db.getDailySummaryConfig().slaThresholdMinutes || 15;
+
+    const allLeads = db.listLeads();
+    const allOrders = db.listOrders();
+    const staffNamesById: Record<string, string> = {};
+    for (const u of db.listUsers()) {
+      staffNamesById[u.id] = u.fullName;
+    }
+    const linkedOrdersByLeadId: Record<string, { orderId: string; orderCode: string; status: string; trackingToken: string }> = {};
+    for (const order of allOrders) {
+      if (order.leadId) {
+        linkedOrdersByLeadId[order.leadId] = {
+          orderId: order.id,
+          orderCode: order.orderCode,
+          status: order.status,
+          trackingToken: order.trackingToken,
+        };
+      }
+    }
+
+    const openLeads = allLeads.filter(isOpenQuoteLead);
+    const counts = {
+      open: openLeads.length,
+      needs_followup: allLeads.filter(isLeadNeedingReply).length,
+      called: allLeads.filter(isLeadCalledStatus).length,
+      visit_booked: allLeads.filter(isLeadVisitBookedStatus).length,
+      converted: allLeads.filter((l) => l.status === 'converted' && isLeadInPeriod(l, period, now)).length,
+      lost: allLeads.filter((l) => l.status === 'lost' && isLeadInPeriod(l, period, now)).length,
+      all: allLeads.length,
+      overdueCount: allLeads.filter((l) => isLeadOverdue(l, slaThresholdMinutes, now)).length,
+      openEstKes: openLeads.reduce((sum, l) => sum + getLeadMidpointKes(l), 0),
+    };
+
+    let list = [...allLeads];
+    const searchOverrodeFilters = Boolean(q);
+
+    if (searchOverrodeFilters) {
+      // Search always looks across all statuses and all time so archived converted quotes are 1 second away
+      list = list.filter(
+        (l) =>
+          l.leadCode.toLowerCase().includes(q) ||
+          String(l.customerName ?? '').toLowerCase().includes(q) ||
+          l.customerPhone.toLowerCase().includes(q) ||
+          String(l.estate ?? '').toLowerCase().includes(q) ||
+          String(l.sourceChannel ?? '').toLowerCase().includes(q) ||
+          String(l.assignedTo ?? '').toLowerCase().includes(q) ||
+          String(l.measuredSummary ?? '').toLowerCase().includes(q)
+      );
+    } else if (status && status !== 'all') {
+      if (status === 'open') {
+        list = list.filter(isOpenQuoteLead);
+      } else if (status === 'needs_followup') {
+        list = list.filter(isLeadNeedingReply);
+      } else if (status === 'called' || status === 'contacted') {
+        list = list.filter(isLeadCalledStatus);
+      } else if (status === 'visit_booked' || status === 'booked') {
+        list = list.filter(isLeadVisitBookedStatus);
+      } else if (status === 'converted') {
+        list = list.filter((l) => l.status === 'converted' && isLeadInPeriod(l, period, now));
+      } else if (status === 'lost') {
+        list = list.filter((l) => l.status === 'lost' && isLeadInPeriod(l, period, now));
+      } else {
+        list = list.filter((l) => l.status.toLowerCase() === status);
+      }
+    } else {
+      // "all" keeps open quotes visible while scoping closed quotes (converted/lost) to the chosen period
+      list = list.filter((l) => !isLeadClosedStatus(l) || isLeadInPeriod(l, period, now));
+    }
+
+    // Smart stage-aware sorting
+    const getCreatedMs = (l: { createdAt: string }) => {
+      const ms = new Date(l.createdAt).getTime();
+      return Number.isFinite(ms) ? ms : 0;
+    };
+    if (!searchOverrodeFilters && (status === 'open' || status === 'needs_followup')) {
+      list.sort((a, b) => {
+        const aOverdue = isLeadOverdue(a, slaThresholdMinutes, now) ? 0 : 1;
+        const bOverdue = isLeadOverdue(b, slaThresholdMinutes, now) ? 0 : 1;
+        if (aOverdue !== bOverdue) return aOverdue - bOverdue;
+        const aReply = isLeadNeedingReply(a) ? 0 : 1;
+        const bReply = isLeadNeedingReply(b) ? 0 : 1;
+        if (aReply !== bReply) return aReply - bReply;
+        // Oldest waiting first (FIFO) so no customer slips through
+        return getCreatedMs(a) - getCreatedMs(b);
+      });
+    } else if (!searchOverrodeFilters && (status === 'called' || status === 'contacted')) {
+      list.sort((a, b) => getCreatedMs(a) - getCreatedMs(b));
+    } else if (!searchOverrodeFilters && (status === 'visit_booked' || status === 'booked')) {
+      list.sort((a, b) => getLeadMidpointKes(b) - getLeadMidpointKes(a) || getCreatedMs(a) - getCreatedMs(b));
+    } else {
+      list.sort((a, b) => getCreatedMs(b) - getCreatedMs(a));
+    }
+
+    const total = list.length;
+    const totalPages = Math.max(1, Math.ceil(total / limit));
+    const offset = (page - 1) * limit;
+    res.json({
+      leads: list.slice(offset, offset + limit),
+      page,
+      limit,
+      total,
+      totalPages,
+      counts,
+      linkedOrdersByLeadId,
+      staffNamesById,
+      meta: {
+        period,
+        periodLabel: getLeadPeriodLabel(period, now),
+        slaThresholdMinutes,
+        searchOverrodeFilters,
+      },
+    });
+  });
+
+  app.patch('/api/admin/leads/:id/status', requireStaffRole(['owner']), async (req, res) => {
+    const lead = db.getLeadById(req.params.id);
+    if (!lead) return res.status(404).json({ error: 'Quote lead not found.' });
+    const parsed = leadStatusPatchSchema.safeParse(req.body ?? {});
+    if (!parsed.success) {
+      return res.status(400).json({ error: 'Invalid quote status.' });
+    }
+    lead.status = parsed.data.status;
+    if (parsed.data.lostReason !== undefined) {
+      lead.lostReason = parsed.data.lostReason ? parsed.data.lostReason : undefined;
+    }
+    if (parsed.data.nextActionAt !== undefined) {
+      lead.nextActionAt = parsed.data.nextActionAt ? parsed.data.nextActionAt : undefined;
+    }
+    res.locals.skipFullSqlPersist = true;
+    await upsertSingleLeadSql(lead);
+    res.json({ ok: true, lead });
+  });
+
+  app.get('/api/admin/insights', requireStaffRole(['owner']), (_req, res) => {
+    const allOrders = db.listOrders();
+    const allLeads = db.listLeads();
+    const allPayments = db.listOrderPayments();
+    res.json({
       attribution: computeMarketingAttribution(),
-      leads,
-      orders,
+      mpesaTransactions: db.listMpesaTransactions(),
+      lowStockAlerts: db.listLowStockAlerts(),
+      slaLogs: db.listSlaLogs(),
+      pulseDigest: buildDailyOwnerPulseDigest(),
+      orderPayments: allPayments,
+      paymentLedgerSummary: computePaymentAndFundiSummary(allPayments, allOrders),
+      repAttribution: computeRepAttribution(allLeads, allOrders),
+    });
+  });
+
+  app.get('/api/admin/overview', requireStaffRole(['owner']), (_req, res) => {
+    const summary = computeAdminSummaryPayload();
+    res.json({
+      shop: summary.shop,
+      kpis: summary.kpis,
+      counts: summary.counts,
+      attribution: computeMarketingAttribution(),
+      leads: db.listLeads(),
+      orders: db.listOrders(),
       fabrics: db.listFabrics(true),
       rolls: db.listRolls(),
       users: db.listUsers().map(({ passwordHash: _ph, passwordSalt: _ps, ...safe }) => safe),
@@ -1409,37 +2882,37 @@ export function createApp() {
       lowStockAlerts: db.listLowStockAlerts(),
       outbox: db.listOutbox(),
       pulseDigest: buildDailyOwnerPulseDigest(),
-      mpesaTransactions: txs,
+      mpesaTransactions: db.listMpesaTransactions(),
     });
   });
 
-  app.patch('/api/shop/settings', requireStaffRole(['owner']), (req, res) => {
+  app.patch('/api/shop/settings', requireStaffRole(['owner']), async (req, res) => {
+    const parsed = shopSettingsSchema.safeParse(req.body ?? {});
+    if (!parsed.success) {
+      return res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid shop settings.' });
+    }
     const shop = db.getShop();
-    const body = req.body ?? {};
-    if (typeof body.name === 'string' && body.name.trim()) {
-      shop.name = body.name.trim().slice(0, 80);
+    const body = parsed.data;
+    if (body.name) {
+      shop.name = body.name;
     }
-    if (typeof body.mpesaShortcode === 'string' && body.mpesaShortcode.trim()) {
-      shop.mpesaShortcode = body.mpesaShortcode.trim().slice(0, 32);
+    if (body.mpesaShortcode) {
+      shop.mpesaShortcode = body.mpesaShortcode;
     }
-    if (typeof body.whatsappOfficialNumber === 'string' && body.whatsappOfficialNumber.trim()) {
+    if (body.whatsappOfficialNumber) {
       try {
-        shop.whatsappOfficialNumber = normalizeEastAfricaPhone(body.whatsappOfficialNumber.trim());
+        shop.whatsappOfficialNumber = normalizeEastAfricaPhone(body.whatsappOfficialNumber);
       } catch {
         return res.status(400).json({ error: 'Enter a valid East Africa WhatsApp number (e.g. 254722884100).' });
       }
     }
     if (body.visitFeeKes !== undefined) {
-      const fee = Math.round(Number(body.visitFeeKes));
-      if (!Number.isFinite(fee) || fee < 0 || fee > 20000) {
-        return res.status(400).json({ error: 'Home visit fee must be between KES 0 and KES 20,000.' });
-      }
-      shop.visitFeeKes = fee;
+      shop.visitFeeKes = Math.round(body.visitFeeKes);
     }
     if (body.adminWhatsappPhones !== undefined) {
       const rawList = Array.isArray(body.adminWhatsappPhones)
         ? body.adminWhatsappPhones
-        : String(body.adminWhatsappPhones)
+        : body.adminWhatsappPhones
             .split(/[,\n]/)
             .map((s) => s.trim())
             .filter(Boolean);
@@ -1453,7 +2926,7 @@ export function createApp() {
       }
       shop.adminWhatsappPhones = Array.from(new Set(normalizedPhones));
     }
-    if (body.featureFlags && typeof body.featureFlags === 'object') {
+    if (body.featureFlags) {
       const allowedFlagKeys: Array<keyof typeof shop.featureFlags> = [
         'enableStaffDesk',
         'enableStaffLeadLogging',
@@ -1465,10 +2938,12 @@ export function createApp() {
       ];
       for (const key of allowedFlagKeys) {
         if (typeof body.featureFlags[key] === 'boolean') {
-          shop.featureFlags[key] = body.featureFlags[key];
+          shop.featureFlags[key] = body.featureFlags[key] as boolean;
         }
       }
     }
+    res.locals.skipFullSqlPersist = true;
+    await upsertShopSettingsSql(shop);
     res.json({
       ok: true,
       shop: {
@@ -1494,25 +2969,60 @@ export function createApp() {
   });
 
   app.post('/api/admin/staff', requireStaffRole(['owner']), async (req, res) => {
+    const parsed = addStaffSchema.safeParse(req.body ?? {});
+    if (!parsed.success) {
+      return res.status(400).json({ error: parsed.error.issues[0]?.message || 'Enter a valid email address.' });
+    }
     try {
-      const email = String(req.body?.email ?? '').trim().toLowerCase();
-      const fullName = String(req.body?.fullName ?? '').trim();
-      const roleRaw = String(req.body?.role ?? 'staff');
-      const role: 'owner' | 'staff' | 'fundi' =
-        roleRaw === 'owner' || roleRaw === 'fundi' ? roleRaw : 'staff';
+      const email = parsed.data.email.toLowerCase();
+      const fullName = parsed.data.fullName ?? '';
+      const role: 'owner' | 'rep' | 'staff' | 'fundi' = parsed.data.role ?? 'rep';
       const user = await addOrApproveStaffEmail({ email, role, fullName });
       const staff = await listAllStaffUsers();
+      res.locals.skipFullSqlPersist = true;
       res.status(201).json({ ok: true, user, staff });
     } catch (err) {
       res.status(400).json({ error: (err as Error).message });
     }
   });
 
-  app.delete('/api/admin/staff/:id', requireStaffRole(['owner']), async (req, res) => {
+  app.delete('/api/admin/staff/:id', requireStaffRole(['owner']), async (req: AuthenticatedRequest, res) => {
     try {
-      const removed = await revokeStaffAccess(req.params.id);
+      const targetParam = String(req.params.id ?? '').trim();
+      const allStaff = await listAllStaffUsers();
+      const targetUser = allStaff.find(
+        (u) => String(u.id) === targetParam || u.email.toLowerCase() === targetParam.toLowerCase()
+      );
+      if (!targetUser) return res.status(404).json({ error: 'Staff member not found.' });
+
+      const envOwnerEmails = (process.env['OWNER_EMAILS'] ?? '')
+        .split(',')
+        .map((s) => s.trim().toLowerCase())
+        .filter(Boolean);
+      if (envOwnerEmails.includes(targetUser.email.toLowerCase())) {
+        return res.status(400).json({
+          error: 'This email is protected by the OWNER_EMAILS environment variable and cannot be removed here.',
+        });
+      }
+
+      const currentUser = req.staffUser;
+      const isSelf =
+        (currentUser?.id !== undefined && currentUser.id > 0 && currentUser.id === targetUser.id) ||
+        (Boolean(currentUser?.email) &&
+          currentUser!.email.toLowerCase() === targetUser.email.toLowerCase());
+      if (isSelf) {
+        return res.status(400).json({ error: 'You cannot remove your own owner access.' });
+      }
+
+      const activeOwners = allStaff.filter((u) => u.role === 'owner' && u.isActive);
+      if (targetUser.role === 'owner' && targetUser.isActive && activeOwners.length <= 1) {
+        return res.status(400).json({ error: 'Cannot remove the last active owner account.' });
+      }
+
+      const removed = await revokeStaffAccess(targetParam);
       if (!removed) return res.status(404).json({ error: 'Staff member not found.' });
       const staff = await listAllStaffUsers();
+      res.locals.skipFullSqlPersist = true;
       res.json({ ok: true, staff });
     } catch (err) {
       logError('revoke_staff_error', err);
@@ -1645,11 +3155,156 @@ export function createApp() {
     });
   });
 
+  // --- Shared Daily Summary Config Patch Helper ---
+  const applyDailySummaryConfigPatch = (
+    body: Record<string, unknown>
+  ): { ok: true; patch: Record<string, unknown> } | { ok: false; error: string } => {
+    const patch: Record<string, unknown> = {};
+    if (typeof body.autoSendEnabled === 'boolean') patch.autoSendEnabled = body.autoSendEnabled;
+    if (typeof body.pausedIndefinitely === 'boolean') {
+      patch.pausedIndefinitely = body.pausedIndefinitely;
+      if (body.pausedIndefinitely) {
+        patch.autoSendEnabled = false;
+        patch.pausedUntilIso = null;
+      }
+    }
+    if (body.pausedUntilIso === null) {
+      patch.pausedUntilIso = null;
+    } else if (typeof body.pausedUntilIso === 'string' && body.pausedUntilIso.trim()) {
+      const dt = new Date(body.pausedUntilIso);
+      if (!Number.isFinite(dt.getTime())) {
+        return { ok: false, error: 'pausedUntilIso must be a valid ISO timestamp.' };
+      }
+      patch.pausedUntilIso = dt.toISOString();
+      patch.pausedIndefinitely = false;
+      patch.autoSendEnabled = true;
+    }
+    if (body.pauseDays !== undefined) {
+      const days = Number(body.pauseDays);
+      if (!Number.isFinite(days) || days < 1 || days > 365) {
+        return { ok: false, error: 'pauseDays must be between 1 and 365.' };
+      }
+      patch.pausedUntilIso = new Date(Date.now() + days * 24 * 60 * 60 * 1000).toISOString();
+      patch.pausedIndefinitely = false;
+      patch.autoSendEnabled = true;
+    }
+    if (body.resume === true) {
+      patch.autoSendEnabled = true;
+      patch.pausedIndefinitely = false;
+      patch.pausedUntilIso = null;
+    }
+    if (body.sendHourEat !== undefined) {
+      const h = Number(body.sendHourEat);
+      if (!Number.isInteger(h) || h < 0 || h > 23) {
+        return { ok: false, error: 'sendHourEat must be an integer between 0 and 23.' };
+      }
+      patch.sendHourEat = h;
+    }
+    if (body.sendMinuteEat !== undefined) {
+      const m = Number(body.sendMinuteEat);
+      if (!Number.isInteger(m) || m < 0 || m > 59) {
+        return { ok: false, error: 'sendMinuteEat must be an integer between 0 and 59.' };
+      }
+      patch.sendMinuteEat = m;
+    }
+    if (body.lowStockThresholdMeters !== undefined) {
+      const t = Number(body.lowStockThresholdMeters);
+      if (!Number.isFinite(t) || t < 1 || t > 100) {
+        return { ok: false, error: 'lowStockThresholdMeters must be between 1 and 100.' };
+      }
+      patch.lowStockThresholdMeters = t;
+    }
+    if (body.slaThresholdMinutes !== undefined) {
+      const s = Number(body.slaThresholdMinutes);
+      if (!Number.isInteger(s) || s < 5 || s > 240) {
+        return { ok: false, error: 'slaThresholdMinutes must be between 5 and 240.' };
+      }
+      patch.slaThresholdMinutes = s;
+    }
+    if (Array.isArray(body.recipientPhones)) {
+      const cleaned = body.recipientPhones
+        .map((p: unknown) => String(p ?? '').trim())
+        .filter((p: string) => p.length >= 9 && p.length <= 20)
+        .slice(0, 10);
+      if (cleaned.length === 0) {
+        return { ok: false, error: 'Provide at least one valid WhatsApp recipient number.' };
+      }
+      patch.recipientPhones = cleaned;
+    }
+    if (body.includedSections && typeof body.includedSections === 'object') {
+      const allowedKeys = [
+        'revenue',
+        'pipeline',
+        'staffSla',
+        'marketing',
+        'ordersLogistics',
+        'inventory',
+        'fundiFloor',
+        'recommendations',
+      ];
+      const sectionPatch: Record<string, boolean> = {};
+      const src = body.includedSections as Record<string, unknown>;
+      for (const key of allowedKeys) {
+        if (typeof src[key] === 'boolean') {
+          sectionPatch[key] = src[key] as boolean;
+        }
+      }
+      patch.includedSections = sectionPatch;
+    }
+    return { ok: true, patch };
+  };
+
+  // --- On-Demand Comprehensive Analytics & Daily Broadcast Controls (Admin / Owner) ---
+  app.get('/api/admin/analytics-report', requireStaffRole(['owner', 'rep', 'staff']), (_req, res) => {
+    const bundle = buildComprehensiveAnalyticsBundle(db);
+    res.json({ bundle, history: db.listDailySummaryHistory().slice(0, 15) });
+  });
+
+  app.get('/api/admin/daily-summary/config', requireStaffRole(['owner']), (_req, res) => {
+    res.json({
+      config: db.getDailySummaryConfig(),
+      history: db.listDailySummaryHistory().slice(0, 15),
+    });
+  });
+
+  app.patch('/api/admin/daily-summary/config', requireStaffRole(['owner']), async (req, res) => {
+    const validated = applyDailySummaryConfigPatch((req.body ?? {}) as Record<string, unknown>);
+    if (!validated.ok) return res.status(400).json({ error: validated.error });
+    const config = db.updateDailySummaryConfig(validated.patch);
+    await persistFullStateToSql(db).catch((err) => logError('persist_daily_config_error', err));
+    res.json({ ok: true, config, bundle: buildComprehensiveAnalyticsBundle(db) });
+  });
+
+  app.post('/api/admin/daily-summary/send-now', requireStaffRole(['owner']), async (req, res) => {
+    const phones = Array.isArray(req.body?.recipientPhones)
+      ? req.body.recipientPhones.map((p: unknown) => String(p ?? '').trim()).filter(Boolean)
+      : undefined;
+    const { record, deliveries } = await dispatchDailySummaryToWhatsAppAsync(
+      { trigger: 'manual_portal', recipientPhones: phones, includeInteractiveControls: true },
+      db
+    );
+    await persistFullStateToSql(db).catch((err) => logError('persist_daily_send_error', err));
+    res.status(201).json({
+      ok: true,
+      record,
+      deliveries,
+      config: db.getDailySummaryConfig(),
+      history: db.listDailySummaryHistory().slice(0, 15),
+    });
+  });
+
   // --- Cloud Scheduler Cron Endpoint (Protected by CRON_SECRET) ---
-  app.post('/api/internal/daily-summary/run', requireCronSecret, async (_req, res) => {
+  app.post('/api/internal/daily-summary/run', requireCronSecret, async (req, res) => {
     try {
-      const result = await dispatchDailySummaryToWhatsAppAsync({ trigger: 'scheduled_eat' }, db);
-      res.status(201).json({ ok: true, ...result });
+      const force = req.query.force === '1' || req.body?.force === true;
+      const result = await checkAndRunScheduledDailySummaryAsync(db, new Date(), {
+        force,
+        onAfterDispatch: () => persistFullStateToSql(db).catch((err) => logError('persist_cron_summary_error', err)),
+      });
+      if (result.skippedReason) {
+        return res.status(200).json({ ok: true, skipped: true, reason: result.skippedReason, config: db.getDailySummaryConfig() });
+      }
+      res.status(201).json({ ok: true, skipped: false, ...result, config: db.getDailySummaryConfig() });
     } catch (err) {
       logError('cron_daily_summary_error', err);
       res.status(500).json({ error: 'Scheduled summary dispatch failed.' });
@@ -1705,70 +3360,16 @@ export function createApp() {
     });
   });
 
-  app.patch('/api/executive/config', requireExecutiveAuth, (req, res) => {
-    const body = req.body ?? {};
-    const patch: Record<string, unknown> = {};
+  app.get('/api/executive/analytics-report', requireExecutiveAuth, (_req, res) => {
+    const bundle = buildComprehensiveAnalyticsBundle(db);
+    res.json({ bundle, history: db.listDailySummaryHistory().slice(0, 20) });
+  });
 
-    if (typeof body.autoSendEnabled === 'boolean') patch.autoSendEnabled = body.autoSendEnabled;
-    if (body.sendHourEat !== undefined) {
-      const h = Number(body.sendHourEat);
-      if (!Number.isInteger(h) || h < 0 || h > 23) {
-        return res.status(400).json({ error: 'sendHourEat must be an integer between 0 and 23.' });
-      }
-      patch.sendHourEat = h;
-    }
-    if (body.sendMinuteEat !== undefined) {
-      const m = Number(body.sendMinuteEat);
-      if (!Number.isInteger(m) || m < 0 || m > 59) {
-        return res.status(400).json({ error: 'sendMinuteEat must be an integer between 0 and 59.' });
-      }
-      patch.sendMinuteEat = m;
-    }
-    if (body.lowStockThresholdMeters !== undefined) {
-      const t = Number(body.lowStockThresholdMeters);
-      if (!Number.isFinite(t) || t < 1 || t > 100) {
-        return res.status(400).json({ error: 'lowStockThresholdMeters must be between 1 and 100.' });
-      }
-      patch.lowStockThresholdMeters = t;
-    }
-    if (body.slaThresholdMinutes !== undefined) {
-      const s = Number(body.slaThresholdMinutes);
-      if (!Number.isInteger(s) || s < 5 || s > 240) {
-        return res.status(400).json({ error: 'slaThresholdMinutes must be between 5 and 240.' });
-      }
-      patch.slaThresholdMinutes = s;
-    }
-    if (Array.isArray(body.recipientPhones)) {
-      const cleaned = body.recipientPhones
-        .map((p: unknown) => String(p ?? '').trim())
-        .filter((p: string) => p.length >= 9 && p.length <= 20)
-        .slice(0, 10);
-      if (cleaned.length === 0) {
-        return res.status(400).json({ error: 'Provide at least one valid WhatsApp recipient number.' });
-      }
-      patch.recipientPhones = cleaned;
-    }
-    if (body.includedSections && typeof body.includedSections === 'object') {
-      const allowedKeys = [
-        'revenue',
-        'pipeline',
-        'staffSla',
-        'marketing',
-        'ordersLogistics',
-        'inventory',
-        'fundiFloor',
-        'recommendations',
-      ];
-      const sectionPatch: Record<string, boolean> = {};
-      for (const key of allowedKeys) {
-        if (typeof body.includedSections[key] === 'boolean') {
-          sectionPatch[key] = body.includedSections[key];
-        }
-      }
-      patch.includedSections = sectionPatch;
-    }
-
-    db.updateDailySummaryConfig(patch);
+  app.patch('/api/executive/config', requireExecutiveAuth, async (req, res) => {
+    const validated = applyDailySummaryConfigPatch((req.body ?? {}) as Record<string, unknown>);
+    if (!validated.ok) return res.status(400).json({ error: validated.error });
+    db.updateDailySummaryConfig(validated.patch);
+    await persistFullStateToSql(db).catch((err) => logError('persist_exec_config_error', err));
     res.json({
       ok: true,
       summary: buildExecutiveDailySummary(db),
@@ -1880,7 +3481,14 @@ async function startServer() {
     });
     app.use(vite.middlewares);
   } else {
-    const distPath = path.resolve(__dirname, 'dist');
+    const distCandidates = [
+      __dirname,
+      path.resolve(__dirname, 'dist'),
+      path.resolve(process.cwd(), 'dist'),
+    ];
+    const distPath =
+      distCandidates.find((candidate) => fs.existsSync(path.join(candidate, 'index.html'))) ||
+      path.resolve(__dirname, 'dist');
     app.use(express.static(distPath));
     app.get('*', (_req, res) => {
       const indexFile = path.join(distPath, 'index.html');
@@ -1893,7 +3501,10 @@ async function startServer() {
   }
 
   app.listen(port, '0.0.0.0', () => {
-    startDailySummaryScheduler(db);
+    startDailySummaryScheduler(db, {
+      onAfterDispatch: () =>
+        persistFullStateToSql(db).catch((err) => logError('persist_scheduler_summary_error', err)),
+    });
     console.log(`Al-Noor Atelier server listening on http://localhost:${port}`);
   });
 }

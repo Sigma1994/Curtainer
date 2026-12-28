@@ -4,6 +4,12 @@ import type { Fabric, FabricRoll } from '../../lib/db/types.ts';
 import { formatKes } from '../../lib/router.ts';
 import { SkeletonCard } from '../ui/AtelierPrimitives.tsx';
 import { FabricDrapeVisual } from '../visuals/TextileArtwork.tsx';
+import {
+  buildResponsiveSrcSet,
+  getFabricGalleryByRole,
+  PHOTO_SLOT_SPECS,
+  transformCloudinaryPreset,
+} from '../../lib/media/photo-standards.ts';
 
 export type EnrichedFabric = Fabric & {
   rolls: FabricRoll[];
@@ -25,6 +31,7 @@ export function CollectionGrid({ fabrics, loading, selectedFabricId, onSelectFor
   const [search, setSearch] = useState('');
   const [torchMap, setTorchMap] = useState<Record<string, boolean>>({});
   const [inspectFabric, setInspectFabric] = useState<EnrichedFabric | null>(null);
+  const [inspectPhotoIdx, setInspectPhotoIdx] = useState(0);
 
   const filtered = useMemo(() => {
     return fabrics.filter((f) => {
@@ -212,7 +219,10 @@ export function CollectionGrid({ fabrics, loading, selectedFabricId, onSelectFor
                       </button>
                       <button
                         type="button"
-                        onClick={() => setInspectFabric(fabric)}
+                        onClick={() => {
+                          setInspectFabric(fabric);
+                          setInspectPhotoIdx(0);
+                        }}
                         className="py-2.5 px-3 rounded-lg text-xs font-medium border border-[var(--border-strong)] text-[var(--ink-primary)] hover:bg-[var(--bg-stone-elevated)] transition-colors inline-flex items-center gap-1 cursor-pointer"
                       >
                         <Eye className="w-3.5 h-3.5" />
@@ -256,6 +266,57 @@ export function CollectionGrid({ fabrics, loading, selectedFabricId, onSelectFor
             </div>
 
             <div className="p-6 space-y-5 max-h-[75vh] overflow-y-auto">
+              {(() => {
+                const galleryAssets = getFabricGalleryByRole(inspectFabric.media).all;
+                if (galleryAssets.length === 0) return null;
+                const safeIdx = Math.min(inspectPhotoIdx, galleryAssets.length - 1);
+                const active = galleryAssets[safeIdx];
+                const activeSpec = PHOTO_SLOT_SPECS[active.role];
+                const resp = buildResponsiveSrcSet(active.url, active.role === 'installation' ? 'lookbook4x3' : activeSpec.preset);
+                return (
+                  <div className="space-y-2.5">
+                    <div className={`${activeSpec.aspectCssClass} max-h-72 mx-auto rounded-lg overflow-hidden border border-[var(--border-hairline)] bg-[var(--bg-stone-elevated)]`}>
+                      <img
+                        src={resp.src}
+                        srcSet={resp.srcSet}
+                        sizes={resp.sizes}
+                        alt={active.altText || `${inspectFabric.name} — ${activeSpec.shortLabel}`}
+                        referrerPolicy="no-referrer"
+                        className="w-full h-full object-cover"
+                      />
+                    </div>
+                    {galleryAssets.length > 1 && (
+                      <div className="flex items-center gap-2 overflow-x-auto pb-1">
+                        {galleryAssets.map((p, idx) => {
+                          const pSpec = PHOTO_SLOT_SPECS[p.role];
+                          return (
+                            <button
+                              key={p.id || idx}
+                              type="button"
+                              onClick={() => setInspectPhotoIdx(idx)}
+                              className={`shrink-0 flex items-center gap-2 p-1.5 rounded-lg border text-left cursor-pointer ${
+                                idx === safeIdx
+                                  ? 'border-[var(--accent-brass)] bg-[var(--bg-linen)]'
+                                  : 'border-[var(--border-hairline)] hover:bg-[var(--bg-linen)]'
+                              }`}
+                            >
+                              <img
+                                src={transformCloudinaryPreset(p.url, 'thumb1x1')}
+                                alt=""
+                                referrerPolicy="no-referrer"
+                                className="w-9 h-9 rounded object-cover"
+                              />
+                              <span className="text-[11px] font-medium text-[var(--ink-primary)] pr-1 whitespace-nowrap">
+                                {pSpec.shortLabel}
+                              </span>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </div>
+                );
+              })()}
               <div className="grid grid-cols-3 gap-3 text-xs bg-[var(--bg-linen)] p-4 rounded-lg border border-[var(--border-hairline)]">
                 <div>
                   <span className="text-[var(--ink-muted)] block">Orientation Rule</span>
